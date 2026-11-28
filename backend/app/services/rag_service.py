@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 import numpy as np
 from typing import Optional
@@ -8,6 +9,7 @@ from app.services.storage import storage_service
 from app.services.extractor import DocumentExtractor
 from app.providers.embeddings import get_embedding_provider
 from app.providers.llm import get_llm_provider
+from app.utils import sanitize_error_message
 from app.models.schemas import (
     CollectionResponse,
     QuestionResponse,
@@ -18,13 +20,46 @@ class RagService:
     def __init__(self):
         self.storage = storage_service
 
+    @staticmethod
+    def _split_long_text(text: str, max_chars: int = 800) -> list[str]:
+        """Split long text along paragraph and sentence boundaries without losing content."""
+        if len(text) <= max_chars:
+            return [text]
+        paragraphs = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
+        chunks: list[str] = []
+        for para in paragraphs:
+            if len(para) <= max_chars:
+                chunks.append(para)
+                continue
+            sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", para) if s.strip()]
+            buf = ""
+            for sent in sentences:
+                if len(sent) > max_chars:
+                    if buf:
+                        chunks.append(buf)
+                        buf = ""
+                    for i in range(0, len(sent), max_chars):
+                        part = sent[i : i + max_chars].strip()
+                        if part:
+                            chunks.append(part)
+                elif not buf:
+                    buf = sent
+                elif len(buf) + 1 + len(sent) <= max_chars:
+                    buf = f"{buf} {sent}"
+                else:
+                    chunks.append(buf)
+                    buf = sent
+            if buf:
+                chunks.append(buf)
+        return chunks or [text[:max_chars]]
+
     def create_collection(self, name: str, file_ids: list[str]) -> CollectionResponse:
         collection_id = str(uuid.uuid4())
         
-        # Verify files exist in storage
+        # Verify files exist in storage and belong to 'rag' module
         valid_files = []
         for fid in file_ids:
-            record = self.storage.get_file_record(fid)
+            record = self.storage.get_file_record(fid, expected_module="rag")
             if not record:
                 raise HTTPException(status_code=404, detail=f"Uploaded file '{fid}' not found.")
             valid_files.append(record)
@@ -69,22 +104,7 @@ class RagService:
                 
                 # Chunk passages if they are too long (> 800 characters)
                 for passage in passages:
-                    text = passage.text
-                    if len(text) > 800:
-                        # Split by sentences or paragraph chunks
-                        sub_chunks = [s.strip() for s in text.split("\n") if s.strip()]
-                        for sub_idx, sub in enumerate(sub_chunks):
-                            chunk_id = str(uuid.uuid4())
-                            chunks_to_insert.append({
-                                "id": chunk_id,
-                                "file_id": file_rec["id"],
-                                "file_name": file_rec["original_name"],
-                                "page_number": passage.page,
-                                "section_title": passage.section,
-                                "text": sub,
-                            })
-                            chunk_texts.append(sub)
-                    else:
+                    for sub in self._split_long_text(passage.text, max_chars=800):
                         chunk_id = str(uuid.uuid4())
                         chunks_to_insert.append({
                             "id": chunk_id,
@@ -92,9 +112,9 @@ class RagService:
                             "file_name": file_rec["original_name"],
                             "page_number": passage.page,
                             "section_title": passage.section,
-                            "text": text,
+                            "text": sub,
                         })
-                        chunk_texts.append(text)
+                        chunk_texts.append(sub)
 
             if not chunk_texts:
                 raise RuntimeError("No readable text could be extracted from the selected documents.")
@@ -144,7 +164,26 @@ class RagService:
                 cursor = conn.cursor()
                 cursor.execute("UPDATE rag_collections SET status = 'failed' WHERE id = ?", (collection_id,))
                 conn.commit()
-            raise HTTPException(status_code=400, detail=f"Failed to create collection: {str(e)}")
+            raise HTTPException(status_code=400, detail=f"Failed to create collection: {sanitize_error_message(str(e))}")
+
+    def list_collections(self) -> list[CollectionResponse]:
+        with self.storage._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM rag_collections ORDER BY created_at DESC, rowid DESC")
+            ids = [row["id"] for row in cursor.fetchall()]
+        return [col for cid in ids if (col := self.get_collection(cid)) is not None]
+
+    def delete_collection(self, collection_id: str) -> bool:
+        with self.storage._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM rag_collections WHERE id = ?", (collection_id,))
+            if not cursor.fetchone():
+                return False
+            cursor.execute("DELETE FROM rag_chunks WHERE collection_id = ?", (collection_id,))
+            cursor.execute("DELETE FROM rag_collection_files WHERE collection_id = ?", (collection_id,))
+            cursor.execute("DELETE FROM rag_collections WHERE id = ?", (collection_id,))
+            conn.commit()
+        return True
 
     def get_collection(self, collection_id: str) -> Optional[CollectionResponse]:
         with self.storage._get_connection() as conn:

@@ -1,9 +1,13 @@
 import shutil
+import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Optional
 from app.config import settings
 from app.services.extractor import DocumentPassage
+
+_WHISPER_MODEL_CACHE: dict[tuple[str, str], object] = {}
+_WHISPER_LOCK = threading.Lock()
 
 class AudioTranscriptionProvider(ABC):
     @abstractmethod
@@ -59,19 +63,25 @@ class WhisperAudioProvider(AudioTranscriptionProvider):
 
         if self._model is None:
             resolved_device = self._resolve_device()
-            try:
-                self._model = whisper.load_model(self.model_size, device=resolved_device)
-            except Exception as e:
-                err_str = str(e)
-                if "OutOfMemoryError" in type(e).__name__ or "CUDA out of memory" in err_str:
+            cache_key = (self.model_size, resolved_device)
+            with _WHISPER_LOCK:
+                if cache_key in _WHISPER_MODEL_CACHE:
+                    self._model = _WHISPER_MODEL_CACHE[cache_key]
+                    return
+                try:
+                    self._model = whisper.load_model(self.model_size, device=resolved_device)
+                    _WHISPER_MODEL_CACHE[cache_key] = self._model
+                except Exception as e:
+                    err_str = str(e)
+                    if "OutOfMemoryError" in type(e).__name__ or "CUDA out of memory" in err_str:
+                        raise RuntimeError(
+                            f"Insufficient GPU memory to load Whisper model '{self.model_size}'. "
+                            "Try setting WHISPER_MODEL_SIZE=tiny or WHISPER_DEVICE=cpu."
+                        )
                     raise RuntimeError(
-                        f"Insufficient GPU memory to load Whisper model '{self.model_size}'. "
-                        "Try setting WHISPER_MODEL_SIZE=tiny or WHISPER_DEVICE=cpu."
+                        f"Failed to load Whisper model '{self.model_size}': {err_str}. "
+                        "Ensure model weights are accessible or configure a supported model size."
                     )
-                raise RuntimeError(
-                    f"Failed to load Whisper model '{self.model_size}': {err_str}. "
-                    "Ensure model weights are accessible or configure a supported model size."
-                )
 
     def transcribe(self, audio_path: Path) -> list[DocumentPassage]:
         self._ensure_model()

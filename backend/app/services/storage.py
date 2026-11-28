@@ -1,9 +1,11 @@
+import io
 import os
 import uuid
 import sqlite3
 import datetime
 import shutil
 import subprocess
+import zipfile
 from pathlib import Path
 from typing import Optional
 from fastapi import HTTPException, UploadFile
@@ -135,6 +137,36 @@ class StorageService:
                     )
                 except sqlite3.OperationalError:
                     pass
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS change_jobs (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    original_file_id TEXT NOT NULL,
+                    revised_file_id TEXT NOT NULL,
+                    original_name TEXT NOT NULL,
+                    revised_name TEXT NOT NULL,
+                    result_json TEXT,
+                    error TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS shield_jobs (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    file_id TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    file_ext TEXT NOT NULL,
+                    scan_json TEXT,
+                    redaction_json TEXT,
+                    verification_json TEXT,
+                    redacted_path TEXT,
+                    sanitized_txt_path TEXT,
+                    error TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
             conn.commit()
 
     def validate_file_content(self, filename: str, ext: str, content: bytes, module: str):
@@ -161,6 +193,7 @@ class StorageService:
         elif ext == ".docx":
             if not content.startswith(b"PK\x03\x04"):
                 raise HTTPException(status_code=400, detail=f"File '{filename}' is not a valid DOCX document.")
+            self._validate_docx_archive(filename, content)
         elif ext == ".wav":
             if not (content.startswith(b"RIFF") and b"WAVE" in content[:16]):
                 raise HTTPException(status_code=400, detail=f"File '{filename}' is not a valid WAV audio file.")
@@ -212,20 +245,50 @@ class StorageService:
                 raise
             except Exception:
                 pass
-            except UnicodeDecodeError:
-                try:
-                    decoded = content.decode("latin-1")
-                    if not decoded.strip():
-                        raise HTTPException(status_code=400, detail=f"File '{filename}' contains only whitespace.")
-                except HTTPException:
-                    raise
-                except Exception:
-                    raise HTTPException(status_code=400, detail=f"File '{filename}' contains unreadable binary data.")
+
+    def _validate_docx_archive(self, filename: str, content: bytes):
+        """Guard against corrupt DOCX archives and ZIP/decompression bombs."""
+        max_uncompressed = settings.MAX_ZIP_UNCOMPRESSED_MB * 1024 * 1024
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as zf:
+                infos = zf.infolist()
+                if len(infos) > 2500:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"DOCX archive '{filename}' contains too many entries ({len(infos)})."
+                    )
+                total_uncompressed = 0
+                has_doc_xml = False
+                for info in infos:
+                    if info.filename == "word/document.xml":
+                        has_doc_xml = True
+                    if info.file_size < 0:
+                        raise HTTPException(status_code=400, detail=f"DOCX archive '{filename}' has invalid entry metadata.")
+                    total_uncompressed += info.file_size
+                    if total_uncompressed > max_uncompressed:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"DOCX archive '{filename}' exceeds uncompressed size limit of {settings.MAX_ZIP_UNCOMPRESSED_MB} MB."
+                        )
+                    if info.compress_size > 1024 and (info.file_size / info.compress_size) > 120:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"DOCX archive '{filename}' rejected due to unsafe compression ratio."
+                        )
+                if not has_doc_xml:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"File '{filename}' is not a valid DOCX document (missing word/document.xml)."
+                    )
+        except HTTPException:
+            raise
+        except zipfile.BadZipFile:
+            raise HTTPException(status_code=400, detail=f"File '{filename}' is a corrupted DOCX archive.")
 
     async def save_upload(self, upload_file: UploadFile, module: str) -> UploadedFileResponse:
-        filename = upload_file.filename or "unnamed"
-        # Sanitize filename
-        safe_original_name = Path(filename).name
+        filename = (upload_file.filename or "unnamed").replace("\x00", "")
+        # Sanitize filename and prevent path traversal
+        safe_original_name = Path(filename).name[:200] or "unnamed"
         ext = Path(safe_original_name).suffix.lower()
 
         allowed_exts = ALLOWED_EXTENSIONS_BY_MODULE.get(module.lower())
@@ -270,17 +333,41 @@ class StorageService:
             module=module
         )
 
-    def get_file_record(self, file_id: str) -> Optional[dict]:
+    def get_file_record(self, file_id: str, expected_module: Optional[str] = None) -> Optional[dict]:
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM uploaded_files WHERE id = ?", (file_id,))
             row = cursor.fetchone()
-            return dict(row) if row else None
+            if not row:
+                return None
+            record = dict(row)
+            if expected_module and record["module"].lower() != expected_module.lower():
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"File '{record['original_name']}' belongs to module '{record['module']}' and cannot be accessed from '{expected_module}'."
+                )
+            return record
 
     def get_file_path(self, file_id: str) -> Optional[Path]:
         record = self.get_file_record(file_id)
         if not record:
             return None
         return self.upload_dir / record["internal_name"]
+
+    def delete_upload(self, file_id: str) -> bool:
+        record = self.get_file_record(file_id)
+        if not record:
+            return False
+        file_path = self.upload_dir / record["internal_name"]
+        if file_path.exists():
+            try:
+                file_path.unlink()
+            except OSError:
+                pass
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM uploaded_files WHERE id = ?", (file_id,))
+            conn.commit()
+        return True
 
 storage_service = StorageService()

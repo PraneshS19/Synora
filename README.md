@@ -26,19 +26,16 @@ The platform is designed around local-first execution: all core workflows—vect
 
 ### Implemented Modules
 
-* **02 — Institutional RAG** *(Fully Implemented)*:
-  Document-grounded question answering over private collections. Parses PDFs, DOCX, and TXT files, indexes passages with local subword embeddings, and retrieves citations with exact file names, page numbers, and section titles. If evidence is missing, it explicitly reports that no statement was found rather than inventing facts.
-* **04 — IndicTranslate** *(Fully Implemented)*:
-  Reviewable document translation between English and Indian languages (Tamil, Hindi, Telugu, Kannada, Malayalam, Bengali, Marathi). Supports DOCX and TXT upload and download. Reconstructs DOCX documents preserving headings, bulleted lists, tables, and pagination without flattening layouts. Integrates with AI4Bharat IndicTrans2 for local neural machine translation.
-* **05 — ForumNotes** *(Fully Implemented)*:
-  Speech-to-text transcription and structured meeting minutes synthesis. Transcribes MP3, WAV, and M4A recordings locally using OpenAI Whisper. Extracts key discussion topics with timestamps, formal decisions, and action items with owners and deadlines. Features an interactive transcript editor, SQLite draft persistence, draft reopening, and institutional formatted DOCX export.
-
-### Prototype Modules
-
-* **01 — ChangeLens** *(Prototype UI mode)*:
-  Visual document version comparison interface. Allows selecting earlier and revised document versions to inspect diff structures. Server-side automated comparison requires configuring a custom diff engine.
-* **03 — IndicShield** *(Prototype UI mode)*:
-  PII and sensitive information inspection interface. Displays illustrative privacy detection cards. Server-side scanning and redaction require configuring a security provider.
+* **01 — ChangeLens** *(Implemented)*:
+  Deterministic document version comparison and change-tracking engine for `.pdf`, `.docx`, and `.txt` (including cross-format comparisons). Preserves page, heading, paragraph, and table-row references, detects moved passages, computes word-level inline diffs, and exports styled DOCX, JSON, and TXT comparison reports.
+* **02 — Institutional RAG** *(Implemented)*:
+  Document-grounded question answering over private collections. Parses PDFs, DOCX, and TXT files, indexes passages with local subword hashing embeddings (`local`, 256-dim) or optional local `sentence-transformers` (`BAAI/bge-small-en-v1.5`, 384-dim), and retrieves citations with exact file names, page numbers, and section titles. If evidence is missing, it explicitly reports insufficient evidence rather than inventing facts.
+* **03 — IndicShield** *(Implemented)*:
+  Local PII detection, review, and redaction for Indian institutional documents (`.pdf`, `.docx`, `.txt`). Combines context-aware patterns, Verhoeff/Luhn/PAN/IFSC validation, local Presidio + spaCy (`en_core_web_sm`) NER, and local OCR (`RapidOCR` ONNX / `Tesseract`) for scanned PDFs. Applies true PDF redaction via PyMuPDF, multi-run DOCX redaction, TXT sanitization, metadata scrubbing, and post-redaction verification.
+* **04 — IndicTranslate** *(Implemented)*:
+  Reviewable document translation between English and Indian languages (Tamil, Hindi, Telugu, Kannada, Malayalam, Bengali, Marathi). Supports DOCX, PDF, and TXT upload, segment review/editing, structured DOCX reconstruction, and local AI4Bharat IndicTrans2 integration (`En -> Indic`, `Indic -> En`, and `Indic -> Indic` pivot).
+* **05 — ForumNotes** *(Implemented)*:
+  Speech-to-text transcription and structured meeting minutes synthesis. Transcribes MP3, WAV, and M4A recordings locally using OpenAI Whisper with segment timestamps, provides an interactive transcript editor, persists drafts in SQLite, supports draft reopening, and exports formatted institutional DOCX records.
 
 ---
 
@@ -50,12 +47,13 @@ The platform is designed around local-first execution: all core workflows—vect
 | :--- | :--- | :--- |
 | **Frontend** | React 19, TypeScript 5.9, Vite 8.3 | Hash-based routing, dark theme UI, zero UI component libraries |
 | **Backend** | Python 3.10–3.13, FastAPI 0.110, Uvicorn 0.28 | Asynchronous REST API with CORS middleware and stream handling |
-| **Data Validation** | Pydantic v2, Python-Multipart | Strict schema enforcement and magic-byte file validation |
-| **Document Processing** | PyPDF 4.0+, Python-Docx 1.1+ | Multi-format text and structure extraction |
-| **Local Vector Search** | Scikit-Learn 1.4+, NumPy 1.26+ | Normalized character n-gram hashing vectorizer (256 dimensions) |
-| **Local Neural MT** | AI4Bharat IndicTrans2, PyTorch, Transformers | Optional local neural translation (~1.1 GB dist-200M or 4 GB 1B) |
+| **Data Validation** | Pydantic v2, Python-Multipart | Strict schema enforcement, magic-byte validation, and DOCX ZIP-bomb guards |
+| **Document Processing** | PyPDF 7.x, Python-Docx 1.2+, PyMuPDF 2.x | Multi-format extraction, ChangeLens structural diffing, and true PDF/DOCX redaction |
+| **PII & OCR** | Presidio Analyzer, spaCy (`en_core_web_sm`), RapidOCR / Tesseract | Hybrid regex + Verhoeff/Luhn validation + local NER + offline scanned-PDF OCR |
+| **Local Vector Search** | Scikit-Learn 1.4+, NumPy 1.26+ | Normalized character n-gram hashing (256-dim) or optional `sentence-transformers` (384-dim) |
+| **Local Neural MT** | AI4Bharat IndicTrans2, PyTorch, Transformers | Optional local neural translation (`En <-> Indic`, lazy-cached) |
 | **Local Audio STT** | OpenAI Whisper, FFmpeg | Local speech-to-text with segment timestamp preservation |
-| **Database & Storage** | SQLite 3, Local File Storage | Stored in `backend/data/synora.db` and `backend/data/uploads/` |
+| **Database & Storage** | SQLite 3, Local File Storage | Stored in `backend/data/synora.db`, `backend/data/uploads/`, and `backend/data/redacted/` |
 
 ### Architecture and Request Flow
 
@@ -276,23 +274,24 @@ npm run dev
 
 ## 6. How to Use Each Module
 
-### 01 — ChangeLens (Prototype)
+### 01 — ChangeLens
 1. Select an earlier version and a revised version of a document (`.pdf`, `.docx`, `.txt` up to 20 MB).
-2. Click **Compare changes** to inspect the illustrative diff layout.
-3. A notification confirms that server-side automated comparison requires a configured comparison provider.
+2. Configure optional whitespace normalization and moved-passage detection, then click **Compare versions**.
+3. Inspect the similarity summary, word delta, side-by-side or unified inline diffs (added in green, removed in red, modified in amber, moved in blue), and category filters.
+4. Download the comparison report as **DOCX**, **JSON**, or **TXT**.
 
 ### 02 — Institutional RAG
 1. In the workspace, enter a **Collection Title** (e.g. `Admissions Regulations 2026`).
 2. Upload one or more source documents (`.pdf`, `.docx`, `.txt`).
-3. Click **Create private collection**. The backend parses sections, computes 256-dimensional subword hash vectors, and stores them in SQLite.
-4. Type an institutional question into the query box and click **Ask collection**.
-5. The system returns the synthesized answer alongside clickable passage citations (document filename, page number, and section header).
-6. **No-Evidence Handling**: If the inquiry cannot be substantiated by the uploaded texts, the system returns `evidenceFound: false` with `"No sufficient evidence was found in the private collection to answer this question."` and zero citations.
+3. Click **Ask collection** (uploads and indexes passages into SQLite if not yet indexed).
+4. Inspect the grounded answer alongside clickable passage citations (document filename, page number, and section header).
+5. **No-Evidence Handling**: If the inquiry cannot be substantiated by the uploaded texts, the system returns `evidenceFound: false` with `"No sufficient evidence was found in the private collection to answer this question."` and zero citations.
 
-### 03 — IndicShield (Prototype)
-1. Upload a sensitive document (`.pdf`, `.docx`, `.txt`).
-2. Click **Inspect content** to review privacy risk markers.
-3. A notification confirms that server-side automated PII detection requires a configured security provider.
+### 03 — IndicShield
+1. Upload a private document (`.pdf`, `.docx`, `.txt` up to 20 MB).
+2. Select detection categories (Aadhaar, PAN, Indian Mobile, Email, Passport, Bank Account, IFSC, Card Number, Personal Name, Address, DOB, Student Reg No., Employee ID, or Custom Rule) and click **Inspect content**.
+3. Review findings with masked previews, risk badges, validation statuses, and source locations. Select or deselect findings and optionally enter manual redaction terms.
+4. Click **Apply redaction & verify**. Inspect the post-redaction verification report and download the redacted document, sanitized `.txt` fallback, or JSON audit report. The original uploaded file is never modified.
 
 ### 04 — IndicTranslate
 1. Select the **Source Language** (English, Tamil, Hindi, Telugu, Kannada, Malayalam).
@@ -388,16 +387,16 @@ The backend test suite verifies upload validation, magic bytes verification, emp
 #### Run Backend API & Unit Tests:
 ```powershell
 # From the project root (using the backend virtualenv):
-.\backend\.venv\Scripts\python -m pytest backend/tests/test_api.py -v
+.\backend\.venv\Scripts\python -m pytest backend/tests/test_changelens.py backend/tests/test_indicshield.py backend/tests/test_security_and_regressions.py backend/tests/test_api.py -v
 ```
-*Result: **44 passed** in ~18s.*
+*Result: **60 passed, 1 skipped** (`test_meeting_audio_live_smoke_test` skips when FFmpeg is not on PATH).*
 
 #### Run Live Model Smoke Tests:
 Exercises real local IndicTrans2 translation and Whisper audio transcription when models and FFmpeg are present:
 ```powershell
 .\backend\.venv\Scripts\python -m pytest backend/tests/test_live_providers.py -v
 ```
-*Result: **2 passed** in ~7s.*
+*Result: **2 skipped** when optional `torch`/`transformers`/`openai-whisper`/FFmpeg packages are not installed in the base venv.*
 
 ### Frontend Production Build
 
@@ -405,7 +404,7 @@ Verifies TypeScript type safety, module bundling, and CSS asset generation:
 ```powershell
 npm run build
 ```
-*Result: `tsc -b && vite build` completes in ~120ms with **0 errors**, outputting production assets into `dist/`.*
+*Result: `tsc -b && vite build` completes in ~230ms with **0 errors**, outputting production assets into `dist/`.*
 
 ---
 

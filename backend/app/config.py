@@ -20,15 +20,21 @@ class Settings:
 
     # Storage paths
     UPLOAD_DIR: Path = BACKEND_DIR / os.getenv("UPLOAD_DIR", "data/uploads")
+    REDACTED_DIR: Path = BACKEND_DIR / os.getenv("REDACTED_DIR", "data/redacted")
     DATABASE_PATH: Path = BACKEND_DIR / os.getenv("DATABASE_PATH", "data/synora.db")
     MAX_DOC_SIZE_MB: int = int(os.getenv("MAX_DOC_SIZE_MB", "20"))
     MAX_AUDIO_SIZE_MB: int = int(os.getenv("MAX_AUDIO_SIZE_MB", "200"))
+    MAX_PDF_PAGES: int = int(os.getenv("MAX_PDF_PAGES", "500"))
+    MAX_ZIP_UNCOMPRESSED_MB: int = int(os.getenv("MAX_ZIP_UNCOMPRESSED_MB", "150"))
 
     # Provider selections
     EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "local").lower()
+    SENTENCE_TRANSFORMER_MODEL: str = os.getenv("SENTENCE_TRANSFORMER_MODEL", "BAAI/bge-small-en-v1.5")
     LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "local").lower()
     TRANSLATION_PROVIDER: str = os.getenv("TRANSLATION_PROVIDER", "local").lower()
     AUDIO_PROVIDER: str = os.getenv("AUDIO_PROVIDER", "none").lower()
+    SHIELD_NER_PROVIDER: str = os.getenv("SHIELD_NER_PROVIDER", "auto").lower()
+    SHIELD_OCR_PROVIDER: str = os.getenv("SHIELD_OCR_PROVIDER", "auto").lower()
 
     # External Provider Keys & Models
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
@@ -48,4 +54,5 @@ settings = Settings()
 
 # Ensure directories exist
 settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+settings.REDACTED_DIR.mkdir(parents=True, exist_ok=True)
 settings.DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)

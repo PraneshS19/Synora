@@ -16,6 +16,39 @@ from app.models.schemas import (
 SUPPORTED_SOURCE_LANGUAGES = {"English", "Tamil", "Hindi", "Telugu", "Kannada", "Malayalam"}
 SUPPORTED_TARGET_LANGUAGES = {"Tamil", "Hindi", "Telugu", "Kannada", "Malayalam", "Bengali", "Marathi", "English"}
 
+_TARGET_SCRIPT_RANGES: dict[str, str] = {
+    "tamil": r"[\u0B80-\u0BFF]",
+    "hindi": r"[\u0900-\u097F]",
+    "marathi": r"[\u0900-\u097F]",
+    "telugu": r"[\u0C00-\u0C7F]",
+    "kannada": r"[\u0C80-\u0CFF]",
+    "malayalam": r"[\u0D00-\u0D7F]",
+    "bengali": r"[\u0980-\u09FF]",
+    "english": r"[A-Za-z]",
+}
+
+
+def _evaluate_translation_segment(source: str, translated: str, target_lang: str) -> tuple[str, float]:
+    """
+    Deterministically evaluate whether a machine-translated segment is non-blank,
+    not an unmodified copy of source text, and contains expected target script characters.
+    Returns (reviewFlag, quality_score).
+    """
+    t = (translated or "").strip()
+    if not t:
+        return "no_model", 0.0
+    if t == source.strip():
+        # Never treat echoed source text as a verified translation
+        return "unreviewed", 0.0
+
+    script_pat = _TARGET_SCRIPT_RANGES.get(target_lang.strip().lower())
+    if script_pat and re.search(script_pat, t):
+        ratio = min(len(t), len(source)) / max(len(t), len(source), 1)
+        score = round(0.65 + 0.30 * ratio, 2)
+        return "unreviewed", score
+
+    return "unreviewed", 0.45
+
 class TranslationService:
     def __init__(self):
         self.storage = storage_service
@@ -54,7 +87,7 @@ class TranslationService:
         source_file_name = None
         source_file_ext = None
         if file_ids:
-            rec = self.storage.get_file_record(file_ids[0])
+            rec = self.storage.get_file_record(file_ids[0], expected_module="translate")
             if rec:
                 source_file_name = rec.get("original_name")
                 source_file_ext = Path(source_file_name).suffix.lower() if source_file_name else None
@@ -70,7 +103,7 @@ class TranslationService:
         raw_segments = []
         if is_structured_docx:
             fid = file_ids[0]
-            record = self.storage.get_file_record(fid)
+            record = self.storage.get_file_record(fid, expected_module="translate")
             if not record:
                 raise HTTPException(status_code=404, detail=f"File ID '{fid}' not found.")
             file_path = self.storage.get_file_path(fid)
@@ -91,7 +124,7 @@ class TranslationService:
                 raw_texts.append(source_text.strip())
 
             for fid in file_ids:
-                record = self.storage.get_file_record(fid)
+                record = self.storage.get_file_record(fid, expected_module="translate")
                 if not record:
                     raise HTTPException(status_code=404, detail=f"File ID '{fid}' not found.")
                 file_path = self.storage.get_file_path(fid)
@@ -151,14 +184,18 @@ class TranslationService:
                         trans = next(trans_iter, "")
                     else:
                         trans = ""
-                    is_seg_blank = not (trans and trans.strip())
-                    flag = "no_model" if (is_unconfigured or is_seg_blank) else "unreviewed"
+                    if is_unconfigured:
+                        flag, score = "no_model", 0.0
+                        out_trans = ""
+                    else:
+                        flag, score = _evaluate_translation_segment(block.text, trans, target_lang)
+                        out_trans = "" if flag == "no_model" else trans
                     segments.append(TranslationSegment(
                         id=f"seg-{idx}",
                         source=block.text,
-                        translated=trans if not is_unconfigured else "",
+                        translated=out_trans,
                         reviewFlag=flag,
-                        confidence=0.0 if (is_unconfigured or is_seg_blank) else 0.92,
+                        confidence=score,
                         blockType=block.block_type,
                         blockLevel=block.block_level,
                         styleName=block.style_name,
@@ -171,14 +208,18 @@ class TranslationService:
                     ))
             else:
                 for idx, (src, trans) in enumerate(zip(raw_segments, translated_results), start=1):
-                    is_seg_blank = not (trans and trans.strip())
-                    flag = "no_model" if (is_unconfigured or is_seg_blank) else "unreviewed"
+                    if is_unconfigured:
+                        flag, score = "no_model", 0.0
+                        out_trans = ""
+                    else:
+                        flag, score = _evaluate_translation_segment(src, trans, target_lang)
+                        out_trans = "" if flag == "no_model" else trans
                     segments.append(TranslationSegment(
                         id=f"seg-{idx}",
                         source=src,
-                        translated=trans if not is_unconfigured else "",
+                        translated=out_trans,
                         reviewFlag=flag,
-                        confidence=0.0 if (is_unconfigured or is_seg_blank) else 0.92,
+                        confidence=score,
                         blockType="paragraph",
                         blockLevel=0,
                         blockOrder=idx,

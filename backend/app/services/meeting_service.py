@@ -25,7 +25,7 @@ class MeetingService:
         self.storage = storage_service
 
     def transcribe_audio(self, audio_file_id: str) -> TranscribeAudioResponse:
-        record = self.storage.get_file_record(audio_file_id)
+        record = self.storage.get_file_record(audio_file_id, expected_module="meeting")
         if not record:
             raise HTTPException(status_code=404, detail=f"Audio file '{audio_file_id}' not found.")
         file_path = self.storage.get_file_path(audio_file_id)
@@ -84,7 +84,7 @@ class MeetingService:
         audio_file_name: Optional[str] = None
         if audio_file_ids:
             for afid in audio_file_ids:
-                rec = self.storage.get_file_record(afid)
+                rec = self.storage.get_file_record(afid, expected_module="meeting")
                 if rec and not audio_file_name:
                     audio_file_name = rec["original_name"]
 
@@ -112,7 +112,7 @@ class MeetingService:
                 if audio_file_ids:
                     audio_provider = get_audio_provider()
                     for afid in audio_file_ids:
-                        record = self.storage.get_file_record(afid)
+                        record = self.storage.get_file_record(afid, expected_module="meeting")
                         if not record:
                             raise HTTPException(status_code=404, detail=f"Audio file '{afid}' not found.")
                         file_path = self.storage.get_file_path(afid)
@@ -126,7 +126,7 @@ class MeetingService:
                 # 2. Process transcript files if provided
                 if transcript_file_ids:
                     for tfid in transcript_file_ids:
-                        record = self.storage.get_file_record(tfid)
+                        record = self.storage.get_file_record(tfid, expected_module="meeting")
                         if not record:
                             raise HTTPException(status_code=404, detail=f"Transcript file '{tfid}' not found.")
                         file_path = self.storage.get_file_path(tfid)
@@ -324,7 +324,17 @@ class MeetingService:
                     speaker = spk_comma.group(1).strip()
                     content = spk_comma.group(2).strip()
 
-            raw_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", content) if s.strip()]
+            # Protect common honorifics/abbreviations before sentence splitting
+            protected = re.sub(
+                r"\b(Dr|Mr|Mrs|Ms|Prof|St|Sr|Jr|Rs|No|vs|etc|e\.g|i\.e)\.",
+                r"\1<DOT>",
+                content,
+            )
+            raw_sents = [
+                s.replace("<DOT>", ".").strip()
+                for s in re.split(r"(?<=[.!?])\s+", protected)
+                if s.strip()
+            ]
             for s in raw_sents:
                 statements.append((speaker, s))
 

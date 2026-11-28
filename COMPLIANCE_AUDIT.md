@@ -5,10 +5,7 @@ Scope: React/TypeScript/Vite frontend source and production build.
 
 ## Authority and limitation
 
-No original product/problem statement, README, test suite, API client, or backend
-implementation is present in this project. This is therefore a **preliminary
-frontend audit** against the documented SYNORA scope and current source. It is
-not a claim of complete product compliance.
+This compliance matrix reflects the completed SYNORA React/TypeScript frontend and Python/FastAPI backend implementation across all five modules, verified via automated `pytest` suites, production `npm run build`, and live browser end-to-end testing. See [SECURITY_LIMITATIONS.md](./SECURITY_LIMITATIONS.md) for deployment scope and redaction/model boundaries.
 
 ## Route and component inventory
 
@@ -28,12 +25,12 @@ not a claim of complete product compliance.
 | NAV-01 | Landing → workflow → workspace | `routing.ts`, `App.tsx` | Pass | Build passes; navigation dock and hash routing operational. |
 | WF-01 | Persistent workflow connectors | measured `ConnectorLayer`, fallback geometry | Pass | Fallback geometry and measured resize observers verified. |
 | WF-02 | Reduced-motion static graphs | conditional SVG particles, CSS media rules | Pass | Source verified with `@media (prefers-reduced-motion)`. |
-| CL-01 | Two-version local selection/validation | two `FileQueue` instances | Pass (frontend) | Local selection, metadata, limits, removal, and guard implemented. |
-| CL-02 | Real document comparison/export | no API client | Out of scope | Intentionally excluded from current backend scope. |
+| CL-01 | Two-version local selection/validation | two `FileQueue` instances | Pass | Local selection, metadata, limits, removal, and guard verified. |
+| CL-02 | Real document comparison/export | `backend/app/services/change_service.py`, `src/App.tsx` | Pass | Structural/word-level diff, move detection, DOCX/JSON/TXT exports verified. |
 | RAG-01 | Collection document queue | `FileQueue` multi-file UI | Pass | Selection, drag/drop, removal, type/size/duplicate validation. |
 | RAG-02 | Upload/index/retrieve/citations | `backend/app/services/rag_service.py`, `src/App.tsx` | Pass | Multi-format extraction, embeddings, grounded retrieval, citations, no-evidence handling verified. |
-| SHIELD-01 | Private document selection/validation | `FileQueue` single-file UI | Pass (frontend) | Local selection and guard implemented. |
-| SHIELD-02 | Genuine scan/redaction verification | no API client | Out of scope | Intentionally excluded from current backend scope. |
+| SHIELD-01 | Private document selection/validation | `FileQueue` single-file UI | Pass | Local selection, category toggles, custom rules, and guard verified. |
+| SHIELD-02 | Genuine scan/redaction verification | `backend/app/services/shield_service.py`, `shield_redactor.py` | Pass | Hybrid pattern+Verhoeff/Luhn+Presidio NER, OCR fallback, PDF/DOCX/TXT redaction & verification verified. |
 | TRAN-01 | Institutional document queue/languages | translation workspace | Pass | Browser-local file selection and configured language controls. |
 | TRAN-02 | Translation, editable output, export | `backend/app/services/translation_service.py`, `src/App.tsx` | Pass | Segment extraction, translation drafts, side-by-side editing verified. |
 | MIN-01 | Audio and transcript source queues | two `FileQueue` instances | Pass | Either source may be selected; file validation implemented. |

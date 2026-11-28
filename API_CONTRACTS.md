@@ -1,8 +1,8 @@
 # SYNORA integration contracts
 
-This document details the implemented REST integration contracts connecting the SYNORA frontend with the FastAPI backend services for **Institutional RAG (02)**, **IndicTranslate (04)**, and **ForumNotes (05)**.
+This document details the implemented REST integration contracts connecting the SYNORA frontend with the FastAPI backend services for **ChangeLens (01)**, **Institutional RAG (02)**, **IndicShield (03)**, **IndicTranslate (04)**, and **ForumNotes (05)**.
 
-Selected files remain in the browser until the user triggers a task. Modules 01 (ChangeLens) and 03 (IndicShield) remain in prototype mode with clear notices that server providers are required.
+Selected files remain in the browser until the user triggers a task.
 
 ---
 
@@ -10,18 +10,29 @@ Selected files remain in the browser until the user triggers a task. Modules 01 
 
 `GET /api/health`
 
-- **Purpose**: Verify backend service liveness, module readiness, and active provider configuration.
+- **Purpose**: Verify backend service liveness, module readiness, active provider configuration, and local capability flags.
 - **Response**:
   ```json
   {
     "status": "ok",
     "version": "1.0.0",
-    "modules": ["rag", "translate", "meeting"],
+    "modules": ["change", "rag", "shield", "translate", "meeting"],
     "providers": {
+      "change": "difflib-structural",
       "embeddings": "local",
       "llm": "local",
+      "shieldNer": "presidio+spacy",
+      "shieldOcr": "rapidocr",
       "translation": "local",
       "audio": "none"
+    },
+    "capabilities": {
+      "pymupdfRedaction": true,
+      "presidioNer": true,
+      "localOcr": true,
+      "sentenceTransformers": false,
+      "ffmpeg": false,
+      "whisper": false
     }
   }
   ```
@@ -54,6 +65,33 @@ Selected files remain in the browser until the user triggers a task. Modules 01 
     ]
   }
   ```
+
+---
+
+## ChangeLens (Module 01)
+
+### Compare Document Versions
+`POST /api/change/compare`
+
+- **Request**:
+  ```json
+  {
+    "originalFileId": "orig-uuid",
+    "revisedFileId": "rev-uuid",
+    "ignoreWhitespace": true,
+    "detectMoves": true
+  }
+  ```
+- **Response**: `ChangeJobResponse` containing `summary` (`similarityPercent`, `addedCount`, `removedCount`, `modifiedCount`, `movedCount`, `wordsAdded`, `wordsRemoved`) and `items` with `originalLocation`, `revisedLocation`, and word-level `tokens`.
+
+### Get Comparison Job
+`GET /api/change/jobs/:id`
+
+### Download Comparison Report
+`GET /api/change/jobs/:id/download?format=docx|json|txt`
+
+### Delete Comparison Job
+`DELETE /api/change/jobs/:id`
 
 ---
 
@@ -124,6 +162,48 @@ Selected files remain in the browser until the user triggers a task. Modules 01 
     "providerUsed": "LocalEmbeddingProvider"
   }
   ```
+
+---
+
+## IndicShield (Module 03)
+
+### Scan Document for Sensitive Information
+`POST /api/shield/scan`
+
+- **Request**:
+  ```json
+  {
+    "fileId": "shield-file-uuid",
+    "categories": ["AADHAAR", "PAN", "INDIAN_MOBILE", "EMAIL", "IFSC", "BANK_ACCOUNT", "CARD_NUMBER", "PERSON_NAME", "ADDRESS", "DOB", "STUDENT_REG_NO", "EMPLOYEE_ID", "PASSPORT", "CUSTOM_PATTERN"],
+    "customPatterns": [{ "name": "Grant Code", "pattern": "GRANT-\\d{4}-[A-Z]{2}", "riskLevel": "high" }]
+  }
+  ```
+- **Response**: `ShieldJobResponse` with grouped `categorySummary`, `findings` (containing `maskedPreview`, masked `contextSnippet`, `location`, `validationStatus`, `riskLevel`), `nerActive`, `ocrUsed`, and `unsupportedStructures`.
+
+### Get Shield Job
+`GET /api/shield/jobs/:id`
+
+### Apply Redaction & Verify
+`POST /api/shield/jobs/:id/redact`
+
+- **Request**:
+  ```json
+  {
+    "selectedFindingIds": ["pii-1", "pii-2"],
+    "manualTerms": ["Optional exact phrase"],
+    "outputFormat": "auto"
+  }
+  ```
+- **Response**: `ShieldRedactResponse` containing updated `job` and `verification` (`ShieldVerificationReport`).
+
+### Get Verification Report
+`GET /api/shield/jobs/:id/verification`
+
+### Download Redacted Output / Audit Report
+`GET /api/shield/jobs/:id/download?kind=redacted|sanitized_txt|report`
+
+### Delete Shield Job
+`DELETE /api/shield/jobs/:id`
 
 ---
 

@@ -8,8 +8,9 @@ from pydantic import BaseModel, Field
 class HealthResponse(BaseModel):
     status: str = "ok"
     version: str = "1.0.0"
-    modules: list[str] = ["rag", "translate", "meeting"]
+    modules: list[str] = ["change", "rag", "shield", "translate", "meeting"]
     providers: dict[str, str]
+    capabilities: dict[str, bool] = {}
 
 class UploadedFileResponse(BaseModel):
     id: str
@@ -72,8 +73,17 @@ class TranslationSegment(BaseModel):
     id: str
     source: str
     translated: str
-    reviewFlag: str = "unreviewed" # "unreviewed" | "approved" | "edited"
+    reviewFlag: str = "unreviewed" # "unreviewed" | "approved" | "edited" | "no_model"
     confidence: float = 1.0
+    blockType: Optional[str] = None
+    blockLevel: Optional[int] = None
+    styleName: Optional[str] = None
+    tableIndex: Optional[int] = None
+    rowIndex: Optional[int] = None
+    cellIndex: Optional[int] = None
+    numRows: Optional[int] = None
+    numCols: Optional[int] = None
+    blockOrder: Optional[int] = None
 
 class TranslationJobResponse(BaseModel):
     id: str
@@ -86,6 +96,8 @@ class TranslationJobResponse(BaseModel):
     ]
     error: Optional[str] = None
     providerUsed: Optional[str] = None
+    sourceFileName: Optional[str] = None
+    sourceFileExt: Optional[str] = None
 
 class UpdateSegmentRequest(BaseModel):
     translated: str
@@ -96,10 +108,19 @@ class UpdateSegmentRequest(BaseModel):
 # Tool 5: Meeting Minutes Schemas
 # ==========================================
 
+class TranscribeAudioRequest(BaseModel):
+    audioFileId: str
+
+class TranscribeAudioResponse(BaseModel):
+    transcript: str
+    audioFileName: str
+    providerUsed: str
+
 class CreateMeetingJobRequest(BaseModel):
     transcriptFileIds: list[str] = []
     audioFileIds: list[str] = []
     meetingTitle: Optional[str] = None
+    rawTranscriptText: Optional[str] = None
 
 class DiscussionTopic(BaseModel):
     topic: str
@@ -130,6 +151,10 @@ class MeetingJobResponse(BaseModel):
     status: str # "queued" | "processing" | "completed" | "failed"
     source: str = "transcript" # "transcript" | "audio" | "hybrid"
     draft: Optional[MeetingDraft] = None
+    transcript: Optional[str] = None
+    audioFileName: Optional[str] = None
+    createdAt: Optional[str] = None
+    updatedAt: Optional[str] = None
     limitations: list[str] = [
         "Generated draft requires human review. Action owners and deadlines are included only when explicitly stated in source."
     ]
@@ -138,3 +163,137 @@ class MeetingJobResponse(BaseModel):
 
 class UpdateMeetingDraftRequest(BaseModel):
     draft: MeetingDraft
+
+
+# ==========================================
+# Tool 1: ChangeLens Schemas
+# ==========================================
+
+class ChangeCompareRequest(BaseModel):
+    originalFileId: str
+    revisedFileId: str
+    ignoreWhitespace: bool = True
+    detectMoves: bool = True
+
+class DiffToken(BaseModel):
+    type: str  # "equal" | "added" | "removed"
+    text: str
+
+class ChangeItem(BaseModel):
+    id: str
+    changeType: str  # "unchanged" | "added" | "removed" | "modified" | "moved"
+    originalText: Optional[str] = None
+    revisedText: Optional[str] = None
+    originalLocation: Optional[str] = None
+    revisedLocation: Optional[str] = None
+    blockType: str = "paragraph"
+    tokens: list[DiffToken] = []
+    similarity: float = 1.0
+
+class ChangeSummary(BaseModel):
+    totalBlocksOriginal: int
+    totalBlocksRevised: int
+    unchangedCount: int
+    addedCount: int
+    removedCount: int
+    modifiedCount: int
+    movedCount: int
+    wordsAdded: int
+    wordsRemoved: int
+    similarityPercent: float
+
+class ChangeJobResponse(BaseModel):
+    id: str
+    status: str  # "completed" | "failed"
+    originalFileId: str
+    revisedFileId: str
+    originalFileName: str
+    revisedFileName: str
+    ignoreWhitespace: bool = True
+    detectMoves: bool = True
+    summary: Optional[ChangeSummary] = None
+    items: list[ChangeItem] = []
+    limitations: list[str] = []
+    error: Optional[str] = None
+    createdAt: Optional[str] = None
+
+
+# ==========================================
+# Tool 3: IndicShield Schemas
+# ==========================================
+
+class CustomPatternRule(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    pattern: str = Field(..., min_length=1, max_length=300)
+    riskLevel: str = "medium"
+
+class ShieldScanRequest(BaseModel):
+    fileId: str
+    categories: Optional[list[str]] = None
+    customPatterns: list[CustomPatternRule] = []
+
+class ShieldFinding(BaseModel):
+    id: str
+    category: str
+    categoryLabel: str
+    maskedPreview: str
+    contextSnippet: str
+    location: str
+    page: Optional[int] = None
+    blockIndex: int = 0
+    startOffset: int
+    endOffset: int
+    detectionMethod: str
+    validationStatus: str
+    riskLevel: str
+    selected: bool = True
+    note: Optional[str] = None
+
+class ShieldCategorySummary(BaseModel):
+    category: str
+    label: str
+    count: int
+    highRiskCount: int
+
+class ShieldVerificationReport(BaseModel):
+    passed: bool
+    selectedCount: int
+    redactedCount: int
+    unmappedCount: int = 0
+    residualSelectedMatches: list[str] = []
+    residualPatternDetections: int = 0
+    metadataCleared: bool = False
+    outputFormat: str
+    warnings: list[str] = []
+    summary: str
+
+class ShieldJobResponse(BaseModel):
+    id: str
+    status: str  # "scanned" | "redacted" | "failed"
+    fileId: str
+    fileName: str
+    fileExt: str
+    findings: list[ShieldFinding] = []
+    categorySummary: list[ShieldCategorySummary] = []
+    totalFindings: int = 0
+    nerActive: bool = False
+    nerProvider: str = "none"
+    ocrUsed: bool = False
+    ocrProvider: str = "none"
+    unsupportedStructures: list[str] = []
+    limitations: list[str] = []
+    redactionApplied: bool = False
+    redactedAvailable: bool = False
+    sanitizedTxtAvailable: bool = False
+    verification: Optional[ShieldVerificationReport] = None
+    error: Optional[str] = None
+    createdAt: Optional[str] = None
+
+class ShieldRedactRequest(BaseModel):
+    selectedFindingIds: list[str] = []
+    manualTerms: list[str] = []
+    outputFormat: str = "auto"  # "auto" | "txt"
+
+class ShieldRedactResponse(BaseModel):
+    job: ShieldJobResponse
+    verification: ShieldVerificationReport
