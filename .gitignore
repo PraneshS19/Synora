@@ -18,3 +18,4 @@ backend/data/redacted/*
 backend/data/*.db
 backend/data/*.db-journal
 *.log
+.synora-audit/

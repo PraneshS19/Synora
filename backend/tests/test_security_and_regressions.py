@@ -1,10 +1,81 @@
 import io
 import zipfile
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
 
-client = TestClient(app)
+client = TestClient(app, base_url="http://127.0.0.1:8000")
+
+
+def test_whisper_missing_weights_do_not_trigger_download(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from app.providers.audio import WhisperAudioProvider
+
+    def unexpected_load(*args, **kwargs):
+        pytest.fail("Whisper should not load or download absent weights")
+
+    monkeypatch.setitem(sys.modules, "whisper", SimpleNamespace(
+        available_models=lambda: ["base"], load_model=unexpected_load
+    ))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr("app.providers.audio.shutil.which", lambda _: "ffmpeg")
+    monkeypatch.setattr("app.providers.audio._WHISPER_MODEL_CACHE", {})
+    with pytest.raises(RuntimeError, match="weights are unavailable locally"):
+        WhisperAudioProvider("base", "cpu")._ensure_model()
+
+
+def test_translation_rejects_unpinned_custom_model():
+    from app.providers.translation import IndicTrans2Provider
+
+    with pytest.raises(ValueError, match="pinned checkpoint"):
+        IndicTrans2Provider._load_bundle("example/unpinned-model")
+
+
+def test_api_accepts_configured_local_origins_and_hosts():
+    assert client.get("/api/health", headers={"Host": "localhost:8000"}).status_code == 200
+    assert client.get("/api/health", headers={"Host": "example.invalid"}).status_code == 400
+    allowed = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
+    assert allowed.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert client.get("/api/health", headers={"Origin": "https://example.invalid"}).status_code == 403
+
+
+def test_shield_report_omits_source_filename_and_undetected_context():
+    filename = "person@example.org.txt"
+    content = b"PAN: ABCDE1234F and contact other@example.org"
+    uploaded = client.post("/api/uploads", data={"module": "shield"}, files={"files": (filename, content)})
+    assert uploaded.status_code == 200
+    assert filename not in uploaded.text
+    file_id = uploaded.json()["files"][0]["id"]
+    scan = client.post("/api/shield/scan", json={"fileId": file_id, "categories": ["PAN"]})
+    assert scan.status_code == 200
+    assert len(scan.json()["findings"]) == 1
+    report = client.get(f"/api/shield/jobs/{scan.json()['id']}/download?kind=report")
+    assert report.status_code == 200
+    assert all(value not in report.text for value in (filename, "other@example.org", "ABCDE1234F"))
+
+
+def test_shield_repeat_export_replaces_only_the_previous_verified_artifacts():
+    fixture = "AlphaBravoCharlie – தமிழ்"
+    uploaded = client.post(
+        "/api/uploads", data={"module": "shield"}, files={"files": ("memo.txt", fixture.encode())}
+    )
+    assert uploaded.status_code == 200
+    scan = client.post("/api/shield/scan", json={"fileId": uploaded.json()["files"][0]["id"]})
+    assert scan.status_code == 200
+    job = f"/api/shield/jobs/{scan.json()['id']}"
+    first = client.post(f"{job}/redact", json={"manualTerms": ["AlphaBravo"]})
+    assert first.json()["verification"]["passed"] is True
+    initial_output = client.get(f"{job}/download?kind=sanitized_txt")
+    assert "Charlie" in initial_output.text
+
+    second = client.post(f"{job}/redact", json={"manualTerms": ["AlphaBravo", "BravoCharlie"]})
+    assert second.json()["verification"]["passed"] is True
+    updated_output = client.get(f"{job}/download?kind=sanitized_txt")
+    assert updated_output.status_code == 200
+    assert all(word not in updated_output.text for word in ("Alpha", "Bravo", "Charlie"))
+    assert "தமிழ்" in updated_output.text
 
 
 def test_health_reports_all_five_modules_and_capabilities():

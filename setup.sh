@@ -19,6 +19,9 @@ VENV_PY="$BACKEND_DIR/.venv/bin/python"
 echo "=== SYNORA Setup (Linux / Fedora / Ubuntu) ==="
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required." >&2; exit 1; }
 command -v npm >/dev/null 2>&1 || { echo "npm (Node.js) is required." >&2; exit 1; }
+python3 -c 'import sys; sys.exit("Python 3.11–3.13 is required." if not (3, 11) <= sys.version_info[:2] <= (3, 13) else 0)'
+node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (!(major > 22 || major === 22 && minor >= 12 || major === 20 && minor >= 19)) { console.error("Node 20.19+ or 22.12+ is required."); process.exit(1) }'
+if [ "$DOWNLOAD_MODELS" -eq 1 ]; then WITH_AI=1; fi
 
 if [ ! -x "$VENV_PY" ]; then
   echo "Creating Python virtual environment in backend/.venv..."
@@ -26,7 +29,7 @@ if [ ! -x "$VENV_PY" ]; then
 fi
 
 echo "Installing base Python dependencies..."
-"$VENV_PY" -m pip install --upgrade pip
+"$VENV_PY" -m pip install --upgrade 'pip>=26.2' 'setuptools>=84.1.0'
 "$VENV_PY" -m pip install -r "$BACKEND_DIR/requirements.txt"
 
 if ! "$VENV_PY" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('en_core_web_sm') else 1)"; then
@@ -43,8 +46,7 @@ fi
 
 if [ "$DOWNLOAD_MODELS" -eq 1 ]; then
   echo "Downloading explicit offline model weights (no account required)..."
-  "$VENV_PY" -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-small-en-v1.5'); snapshot_download('prajdabre/rotary-indictrans2-en-indic-dist-200M'); snapshot_download('prajdabre/rotary-indictrans2-indic-en-dist-200M'); print('HuggingFace models ready.')"
-  "$VENV_PY" -c "import whisper; whisper.load_model('base'); print('Whisper base model ready.')"
+  "$VENV_PY" "$BACKEND_DIR/download_models.py"
 fi
 
 if [ ! -f "$BACKEND_DIR/.env" ]; then
@@ -53,6 +55,6 @@ if [ ! -f "$BACKEND_DIR/.env" ]; then
 fi
 
 echo "Installing frontend Node dependencies..."
-(cd "$REPO_ROOT" && npm install)
+(cd "$REPO_ROOT" && npm ci)
 
 echo "SYNORA setup completed. Run ./start.sh to launch backend and frontend."

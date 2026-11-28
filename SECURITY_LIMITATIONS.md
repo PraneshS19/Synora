@@ -16,16 +16,16 @@
 2. **ZIP / Decompression Bomb Protection (`.docx`)**:
    - Validates archive entry count (`<= 2500`), checks presence of `word/document.xml`, enforces uncompressed size ceiling (`MAX_ZIP_UNCOMPRESSED_MB=150`), and rejects archives with unsafe compression ratios (`> 120:1`).
 3. **Path Traversal & Header Injection Prevention**:
-   - Uploaded filenames are stripped of null bytes and directory components (`Path(filename).name`), truncated, and stored under generated UUID filenames outside static web roots.
+   - Upload storage uses generated UUID filenames outside the static web root. The server strips both slash styles from client filenames. IndicShield responses use generic document names.
    - `Content-Disposition` headers are sanitized via `safe_download_filename`.
 4. **Cross-Module Isolation**:
    - Uploaded file records carry a `module` tag; services (`rag`, `translate`, `meeting`, `change`, `shield`) reject cross-module file ID access with HTTP `403 Forbidden`.
 5. **PII Privacy in IndicShield**:
    - Original uploaded files are **never** modified in place; redactions write to separate files in `backend/data/redacted/`.
-   - API responses and UI cards show masked previews (`maskedPreview`) and masked context snippets (`contextSnippet`), ensuring neighboring PII values in the same paragraph are masked before snippet extraction.
-   - Error messages strip local filesystem paths via `sanitize_error_message`.
+   - IndicShield returns masked findings and location labels. The compatibility field `contextSnippet` carries the masked preview. Scan and export errors use generic text.
 6. **CORS & HTTP Security Headers**:
    - CORS allows only configured localhost origins, explicit HTTP methods (`GET, POST, PUT, DELETE, OPTIONS`), and `allow_credentials=False`.
+   - The supported launcher requires a loopback bind. Backend Host headers are restricted to loopback names, and API requests carrying an unexpected browser Origin receive HTTP 403. Processes running on the workstation can still access the API.
    - Responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
 7. **Data Deletion**:
    - `DELETE /api/uploads/{file_id}`, `DELETE /api/change/jobs/{job_id}`, `DELETE /api/rag/collections/{collection_id}`, and `DELETE /api/shield/jobs/{job_id}` remove records and associated disk artifacts.
@@ -39,9 +39,8 @@
    - Automated checks cannot guarantee detection or removal of handwritten notes, low-contrast scans missed by OCR, complex vector drawings, or unextracted binary OLE objects. Operators must visually inspect exported files before external distribution.
    - Redacted outputs are isolated local artifacts; verified files with `passed=False` block original-format `kind=redacted` downloads (`409 Conflict`) and direct users to sanitized `.txt` exports.
 2. **DOCX Complex Structures**:
-   - Redaction processes body paragraphs, multi-run formatted spans, hyperlinks, tables, and headers/footers, and strips core metadata and `word/comments.xml`.
-   - If tracked changes (`<w:ins>`/`<w:del>`), floating text boxes (`<w:txbxContent>`), hidden text (`<w:vanish/>`), or embedded binary OLE objects cause any selected sensitive string to remain in raw DOCX XML, verification fails (`passed=False`), original-format `kind=redacted` export is rejected with HTTP `409 Conflict`, and the user is directed to the sanitized `.txt` export (`kind=sanitized_txt`).
-   - Hyperlink relationship targets in `word/_rels/*.rels` are also scrubbed for matching sensitive values.
+   - Redaction processes supported body paragraphs, multi-run formatted spans, tables, and headers and footers, and strips core metadata.
+   - Packages with detected tracked changes, hidden runs, comments, floating text boxes, images, embedded objects, custom content, and external relationships gate original-format export with HTTP 409. The independently checked extracted-text fallback contains the supported text extraction and may omit document structures.
 3. **PDF Complex Structures**:
    - PyMuPDF redacts matched text streams, rotated-page rects, OCR-mapped bounding boxes (including underlying image pixels on scanned and hybrid text+image PDFs), annotations, embedded attachments, and XMP/document metadata, saving with `garbage=4, deflate=True, clean=True`.
    - Verification inspects extracted text, OCR layers, and decompressed PDF object streams (`xref_stream`). If any selected value cannot be mapped or survives, `passed=False`, original-format `kind=redacted` download is rejected with HTTP `409 Conflict`, and the sanitized `.txt` fallback is provided.
@@ -55,4 +54,4 @@
 6. **Offline Isolation Verification Scope**:
    - Automated offline release tests enforce `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, and in-process hooks on `socket.create_connection`, `socket.socket.connect`, `socket.getaddrinfo`, and `socket.gethostbyname` blocking all non-loopback targets. OS-level firewall/airgap isolation (`unshare -rn` / disconnected NIC) was not executed in this workstation verification run.
 7. **Platform Verification Scope**:
-   - Runtime verification (clean install, live AI execution, production browser QA, and full 69-test suite) was executed on **Windows 11 (`x86_64`)**. Linux shell scripts (`setup.sh` / `start.sh`) passed `bash -n` syntax validation; live **Fedora Linux** runtime execution remains pending.
+   - See the [independent audit](FINAL_INDEPENDENT_AUDIT.md) for verified Windows scenarios, offline test limits, and remaining platform checks.

@@ -18,7 +18,7 @@ from app.config import settings
 from app.main import app
 from app.services.shield_detector import verhoeff_compute_digit
 
-client = TestClient(app)
+client = TestClient(app, base_url="http://127.0.0.1:8000")
 
 
 def _find_ffmpeg() -> str | None:
@@ -328,14 +328,10 @@ def test_indicshield_deep_pdf_rotated_image_stream_and_docx_tracked_changes():
     assert dl_pdf.status_code == 200
     with pymupdf.open(stream=dl_pdf.content, filetype="pdf") as out_p:
         for xref in range(1, out_p.xref_length()):
-            try:
+            if out_p.xref_is_stream(xref):
                 stream = out_p.xref_stream(xref)
-                if stream:
-                    raw_s = stream.decode("latin-1", errors="ignore")
-                    assert "ABCDE1234F" not in raw_s
-                    assert valid_a not in raw_s
-            except Exception:
-                pass
+                assert b"ABCDE1234F" not in stream
+                assert valid_a.encode() not in stream
 
     # B. Hybrid PDF (selectable text + embedded raster image containing sensitive PAN)
     img = Image.new("RGB", (800, 200), "white")
@@ -382,14 +378,13 @@ def test_indicshield_deep_pdf_rotated_image_stream_and_docx_tracked_changes():
     # Include all findings;Deselected check & tracked change survival check
     all_ids = [f["id"] for f in scan_trk["findings"]]
     red_trk = client.post(f"/api/shield/jobs/{scan_trk['id']}/redact", json={"selectedFindingIds": all_ids, "outputFormat": "auto"}).json()
-    # Check deselected warning when deselected, OR if all selected and tracked change survived in raw XML -> failed verification!
-    if not red_trk["verification"]["passed"]:
-        # Unsafe original-format DOCX export must be rejected with HTTP 409; sanitized TXT must succeed
-        unsafe_dl = client.get(f"/api/shield/jobs/{scan_trk['id']}/download?kind=redacted")
-        assert unsafe_dl.status_code == 409
-        txt_dl = client.get(f"/api/shield/jobs/{scan_trk['id']}/download?kind=sanitized_txt")
-        assert txt_dl.status_code == 200
-        assert "visible.user@example.edu" not in txt_dl.content.decode("utf-8")
+    assert red_trk["verification"]["passed"] is False
+    unsafe_dl = client.get(f"/api/shield/jobs/{scan_trk['id']}/download?kind=redacted")
+    assert unsafe_dl.status_code == 409
+    txt_dl = client.get(f"/api/shield/jobs/{scan_trk['id']}/download?kind=sanitized_txt")
+    assert txt_dl.status_code == 200
+    assert "redacted-extracted-text.txt" in txt_dl.headers["content-disposition"]
+    assert "visible.user@example.edu" not in txt_dl.content.decode("utf-8")
 
     # D. Multilingual Hindi & Tamil deterministic detection
     indic_txt = (
@@ -433,7 +428,8 @@ def test_rag_bge_small_offline_end_to_end(monkeypatch):
     assert q.status_code == 200
     ans = q.json()
     assert ans["evidenceFound"] is True
-    assert ans["citations"][0]["name"] == "fees.txt"
+    assert [citation["name"] for citation in ans["citations"]] == ["fees.txt"]
+    assert ans["citations"][0]["excerpt"] == ans["answer"]
 
 
 # ==============================================================================
@@ -512,4 +508,3 @@ def test_all_modules_execute_strictly_offline(monkeypatch):
     m_job = client.post("/api/meetings/jobs", json={"rawTranscriptText": "Chair: We agreed to approve the budget.\nMaya: I will send the draft by Friday."}).json()
     assert m_job["status"] == "completed"
     assert len(m_job["draft"]["decisions"]) == 1
-

@@ -1,7 +1,11 @@
 # SYNORA Test & Verification Report
 
-Date: 2026-11-28  
-Branch: `feature/complete-synora`  
+Historical implementation evidence. See [FINAL_INDEPENDENT_AUDIT.md](FINAL_INDEPENDENT_AUDIT.md) for the independent results.
+
+Date: 2026-11-28
+
+Branch: `feature/complete-synora`
+
 Host Environment: Windows 11 (`win32`, Python `3.11.0`, Node/Vite `v8.3.4`)
 
 ---

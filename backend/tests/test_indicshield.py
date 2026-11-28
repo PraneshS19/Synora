@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.shield_detector import verhoeff_compute_digit, luhn_validate, verhoeff_validate
 
-client = TestClient(app)
+client = TestClient(app, base_url="http://127.0.0.1:8000")
 
 
 def _make_valid_synthetic_aadhaar(base11: str = "23456789012") -> str:

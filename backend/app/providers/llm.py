@@ -21,15 +21,18 @@ class LocalExtractiveLLMProvider(LLMProvider):
         "for", "of", "with", "by", "does", "do", "did", "can", "could", "should",
         "would", "about", "any", "and", "or", "if", "that", "this", "these", "those",
     }
+    NO_EVIDENCE = "No sufficient evidence was found in the private collection to answer this question."
 
     def generate(self, prompt: str, system_instruction: str = "") -> str:
         context_match = re.search(r"Context:\s*(.*?)\s*Question:\s*(.*)", prompt, re.DOTALL | re.IGNORECASE)
         if not context_match:
-            return "Based on the available evidence, no direct statement was found to answer this inquiry."
+            return self.NO_EVIDENCE
 
         context = context_match.group(1).strip()
         question = context_match.group(2).strip()
+        return " ".join(sentence for _, sentence in self.extract(question, [context])) or self.NO_EVIDENCE
 
+    def extract(self, question: str, passages: list[str]) -> list[tuple[int, str]]:
         q_words = [
             w.lower()
             for w in re.findall(r"\w+", question)
@@ -38,14 +41,8 @@ class LocalExtractiveLLMProvider(LLMProvider):
         if not q_words:
             q_words = [w.lower() for w in re.findall(r"\w+", question)]
 
-        # Strip passage header markers like "[file.pdf | Page 2]: " before sentence scoring
-        cleaned_blocks = [
-            re.sub(r"^\[[^\]]+\]:\s*", "", block.strip())
-            for block in re.split(r"\n\s*\n", context)
-            if block.strip()
-        ]
-        sentences: list[str] = []
-        for block in cleaned_blocks:
+        sentences: list[tuple[int, str]] = []
+        for passage_index, block in enumerate(passages):
             protected = re.sub(
                 r"\b(Dr|Mr|Mrs|Ms|Prof|St|Sr|Jr|Rs|No|vs|etc|e\.g|i\.e)\.",
                 r"\1<DOT>",
@@ -54,33 +51,33 @@ class LocalExtractiveLLMProvider(LLMProvider):
             for sent in re.split(r"(?<=[.!?])\s+|\n+", protected):
                 s = sent.replace("<DOT>", ".").strip()
                 if len(s) > 15:
-                    sentences.append(s)
+                    sentences.append((passage_index, s))
 
-        scored: list[tuple[float, int, str]] = []
-        for idx, sentence in enumerate(sentences):
+        scored: list[tuple[float, int, int, str]] = []
+        for idx, (passage_index, sentence) in enumerate(sentences):
             s_words = set(w.lower() for w in re.findall(r"\w+", sentence))
             overlap = sum(1 for qw in q_words if qw in s_words)
             if overlap > 0:
-                score = overlap / (len(q_words) + 1e-5)
-                scored.append((score, idx, sentence))
+                score = overlap / len(q_words)
+                if score >= 0.2:
+                    scored.append((score, idx, passage_index, sentence))
 
         scored.sort(key=lambda x: (-x[0], x[1]))
 
-        if not scored or scored[0][0] < 0.2:
-            return "No sufficient evidence was found in the private collection to answer this question."
-
         # Keep top 3 sentences, deduplicated and ordered naturally
-        chosen: list[tuple[int, str]] = []
+        chosen: list[tuple[int, int, str]] = []
         seen_norm: set[str] = set()
-        for _, idx, sent in scored:
+        for score, idx, passage_index, sent in scored:
+            if score < scored[0][0] * 0.75:
+                break
             norm = sent.lower()
             if norm not in seen_norm:
                 seen_norm.add(norm)
-                chosen.append((idx, sent))
+                chosen.append((idx, passage_index, sent))
             if len(chosen) >= 3:
                 break
         chosen.sort(key=lambda x: x[0])
-        return " ".join(sent for _, sent in chosen)
+        return [(passage_index, sent) for _, passage_index, sent in chosen]
 
 
 class OpenAILLMProvider(LLMProvider):

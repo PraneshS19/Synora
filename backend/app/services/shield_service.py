@@ -1,4 +1,6 @@
 import json
+import logging
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -17,18 +19,20 @@ from app.models.schemas import (
 from app.services.shield_detector import (
     CATEGORY_LABELS,
     HybridPIIDetector,
-    build_masked_context,
     mask_sensitive_value,
 )
 from app.services.shield_redactor import extract_shield_blocks, redact_and_verify_document
 from app.services.storage import storage_service
-from app.utils import safe_download_filename, sanitize_error_message
+
+
+logger = logging.getLogger(__name__)
 
 
 class ShieldService:
     def __init__(self):
         self.storage = storage_service
         self.detector = HybridPIIDetector()
+        self.export_lock = threading.Lock()
 
     def scan_document(
         self,
@@ -41,7 +45,7 @@ class ShieldService:
             raise HTTPException(status_code=404, detail=f"Uploaded file '{file_id}' not found.")
         file_path = self.storage.get_file_path(file_id)
         if not file_path or not file_path.exists():
-            raise HTTPException(status_code=404, detail=f"File '{rec['original_name']}' is missing on disk.")
+            raise HTTPException(status_code=404, detail="Uploaded document is missing on disk.")
 
         ext = Path(rec["original_name"]).suffix.lower()
         job_id = str(uuid.uuid4())
@@ -52,39 +56,16 @@ class ShieldService:
             detections, ner_active, ner_provider = self.detector.detect(
                 blocks, categories=categories, custom_patterns=custom_patterns
             )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=sanitize_error_message(str(exc)))
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=sanitize_error_message(str(exc)))
+            raise HTTPException(status_code=400, detail="IndicShield could not scan the document. Check its format and protection settings.") from exc
 
         findings_public: list[ShieldFinding] = []
         raw_findings_map: dict[str, dict] = {}
         cat_counts: dict[str, dict[str, int]] = {}
 
-        # Pre-compute masked text per block so no finding's context snippet leaks neighboring PII
-        dets_by_block: dict[int, list[tuple[int, int, str]]] = {}
-        precomputed_masks: list[str] = []
-        for det in detections:
-            masked = mask_sensitive_value(det.raw_value, det.category)
-            precomputed_masks.append(masked)
-            dets_by_block.setdefault(det.block_index, []).append((det.start_offset, det.end_offset, masked))
-
-        masked_blocks: dict[int, str] = {}
-        for blk_idx, blk in enumerate(blocks):
-            txt = blk["text"]
-            spans = sorted(dets_by_block.get(blk_idx, []), key=lambda s: s[0], reverse=True)
-            for s_start, s_end, m_val in spans:
-                txt = txt[:s_start] + m_val + txt[s_end:]
-            masked_blocks[blk_idx] = txt
-
-        for idx, (det, masked) in enumerate(zip(detections, precomputed_masks), start=1):
+        for idx, det in enumerate(detections, start=1):
             fid = f"pii-{idx}"
-            blk_masked = masked_blocks[det.block_index]
-            pos = blk_masked.find(masked)
-            if pos != -1:
-                ctx = build_masked_context(blk_masked, pos, pos + len(masked), masked)
-            else:
-                ctx = build_masked_context(blocks[det.block_index]["text"], det.start_offset, det.end_offset, masked)
+            masked = mask_sensitive_value(det.raw_value, det.category)
             label = CATEGORY_LABELS.get(det.category, det.category)
 
             # Default select high/medium findings; deselect invalid checksums by default
@@ -95,7 +76,7 @@ class ShieldService:
                 category=det.category,
                 categoryLabel=label,
                 maskedPreview=masked,
-                contextSnippet=ctx,
+                contextSnippet=masked,
                 location=det.location,
                 page=det.page,
                 blockIndex=det.block_index,
@@ -105,7 +86,7 @@ class ShieldService:
                 validationStatus=det.validation_status,
                 riskLevel=det.risk_level,
                 selected=default_selected,
-                note=det.note,
+                note=None if det.category == "CUSTOM_PATTERN" else det.note,
             )
             findings_public.append(finding_obj)
             raw_findings_map[fid] = {
@@ -194,13 +175,19 @@ class ShieldService:
         redacted_path = Path(row["redacted_path"]) if row["redacted_path"] else None
         sanitized_txt_path = Path(row["sanitized_txt_path"]) if row["sanitized_txt_path"] else None
 
+        public_findings = [ShieldFinding(**finding) for finding in scan_data.get("publicFindings", [])]
+        for finding in public_findings:
+            # Old scans may still have unmasked surrounding text on disk.
+            finding.contextSnippet = finding.maskedPreview
+            if finding.category == "CUSTOM_PATTERN":
+                finding.note = None
         return ShieldJobResponse(
             id=row["id"],
             status=row["status"],
             fileId=row["file_id"],
-            fileName=row["file_name"],
+            fileName=f"document{row['file_ext']}",
             fileExt=row["file_ext"],
-            findings=[ShieldFinding(**f) for f in scan_data.get("publicFindings", [])],
+            findings=public_findings,
             categorySummary=[ShieldCategorySummary(**c) for c in scan_data.get("categorySummary", [])],
             totalFindings=len(scan_data.get("publicFindings", [])),
             nerActive=scan_data.get("nerActive", False),
@@ -254,6 +241,7 @@ class ShieldService:
             if not pf["selected"]:
                 deselected_count += 1
 
+        artifact_id = str(uuid.uuid4())
         try:
             redacted_path, sanitized_txt_path, verification = redact_and_verify_document(
                 source_path=source_path,
@@ -262,16 +250,23 @@ class ShieldService:
                 manual_terms=clean_manual,
                 output_format=output_format.lower(),
                 redacted_dir=settings.REDACTED_DIR,
-                job_id=job_id,
+                job_id=artifact_id,
             )
+            if row["file_ext"] == ".docx" and output_format.lower() == "auto" and scan_data.get("unsupportedStructures"):
+                verification.passed = False
+                verification.summary = "Original DOCX export is blocked because the document contains unsupported structures."
+                verification.warnings.extend(scan_data["unsupportedStructures"])
             if deselected_count > 0:
                 verification.warnings.append(
                     f"{deselected_count} detected finding(s) were not selected for redaction (e.g. deselected or invalid checksum) and remain unredacted."
                 )
         except Exception as exc:
-            err = sanitize_error_message(str(exc))
-            raise HTTPException(status_code=400, detail=f"Redaction failed: {err}")
+            self._delete_artifacts(settings.REDACTED_DIR.glob(f"{artifact_id}_*"))
+            raise HTTPException(status_code=400, detail="IndicShield could not create a redacted export.") from exc
 
+        if not verification.passed and redacted_path and redacted_path != sanitized_txt_path:
+            self._delete_artifacts([redacted_path])
+            redacted_path = None
         with self.storage._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -297,6 +292,7 @@ class ShieldService:
             )
             conn.commit()
 
+        self._delete_artifacts(Path(row[column]) for column in ("redacted_path", "sanitized_txt_path") if row[column])
         updated_job = self.get_job(job_id)
         return ShieldRedactResponse(job=updated_job, verification=verification)
 
@@ -317,28 +313,26 @@ class ShieldService:
                 raise HTTPException(status_code=404, detail="IndicShield job not found.")
 
         job = self.get_job(job_id)
-        stem = row["file_name"].rsplit(".", 1)[0] if "." in row["file_name"] else row["file_name"]
 
         if kind == "report":
             report_obj = {
                 "generatedAt": datetime.now().isoformat(),
                 "job": job.model_dump(),
             }
-            fname = safe_download_filename(f"{stem}-shield-report.json", "shield-report.json")
-            return json.dumps(report_obj, indent=2).encode("utf-8"), "application/json; charset=utf-8", fname
+            return json.dumps(report_obj, indent=2).encode("utf-8"), "application/json; charset=utf-8", "shield-report.json"
 
         if kind == "sanitized_txt":
             txt_path = Path(row["sanitized_txt_path"]) if row["sanitized_txt_path"] else None
             if not txt_path or not txt_path.exists():
                 raise HTTPException(status_code=404, detail="Sanitized text export is not available yet.")
-            fname = safe_download_filename(f"{stem}-sanitized.txt", "sanitized.txt")
-            return txt_path.read_bytes(), "text/plain; charset=utf-8", fname
+            return txt_path.read_bytes(), "text/plain; charset=utf-8", "redacted-extracted-text.txt"
 
         # Default: redacted document in original format (reject unsafe original export if verification failed)
-        red_path = Path(row["redacted_path"]) if row["redacted_path"] else None
-        if not red_path or not red_path.exists():
+        if not job.verification:
             raise HTTPException(status_code=400, detail="Redaction has not been applied yet.")
-        if job and job.verification and not job.verification.passed and red_path.suffix.lower() != ".txt":
+        if not job.verification.passed or (
+            job.verification.outputFormat == "docx" and job.unsupportedStructures
+        ):
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -346,6 +340,9 @@ class ShieldService:
                     "Download the clearly labelled sanitized plain-text export (kind=sanitized_txt) instead."
                 ),
             )
+        red_path = Path(row["redacted_path"]) if row["redacted_path"] else None
+        if not red_path or not red_path.exists():
+            raise HTTPException(status_code=404, detail="Redacted file is unavailable.")
 
         out_ext = red_path.suffix.lower()
         if out_ext == ".pdf":
@@ -355,7 +352,7 @@ class ShieldService:
         else:
             mime = "text/plain; charset=utf-8"
 
-        fname = safe_download_filename(f"{stem}-redacted{out_ext}", f"redacted{out_ext}")
+        fname = "redacted-extracted-text.txt" if out_ext == ".txt" else f"redacted{out_ext}"
         return red_path.read_bytes(), mime, fname
 
     def delete_job(self, job_id: str) -> bool:
@@ -365,17 +362,22 @@ class ShieldService:
             row = cursor.fetchone()
             if not row:
                 return False
-            for col in ("redacted_path", "sanitized_txt_path"):
-                if row[col]:
-                    p = Path(row[col])
-                    if p.exists():
-                        try:
-                            p.unlink()
-                        except OSError:
-                            pass
+            for artifact in {Path(row[column]) for column in ("redacted_path", "sanitized_txt_path") if row[column]}:
+                try:
+                    artifact.unlink(missing_ok=True)
+                except OSError as exc:
+                    raise HTTPException(status_code=500, detail="Could not remove an IndicShield export.") from exc
             cursor.execute("DELETE FROM shield_jobs WHERE id = ?", (job_id,))
             conn.commit()
         return True
+
+    @staticmethod
+    def _delete_artifacts(paths):
+        for path in set(paths):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove a superseded IndicShield export.")
 
 
 shield_service = ShieldService()

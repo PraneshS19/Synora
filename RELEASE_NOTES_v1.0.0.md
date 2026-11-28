@@ -1,6 +1,7 @@
 # SYNORA v1.0.0 Release Notes
 
-**Release Tag:** `v1.0.0` (prepared from branch `feature/complete-synora`)  
+**Candidate:** `feature/complete-synora`. See the [independent release verdict](FINAL_INDEPENDENT_AUDIT.md).
+
 **Scope:** Local-first institutional document intelligence platform (5 modules, FastAPI + SQLite backend, React + TypeScript + Vite frontend). Zero Gemini APIs, SDKs, or mandatory cloud dependencies.
 
 ---

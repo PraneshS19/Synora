@@ -8,23 +8,34 @@ $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BackendDir = Join-Path $RepoRoot "backend"
 $VenvPython = Join-Path $BackendDir ".venv\Scripts\python.exe"
 
+function Invoke-Checked {
+    param([string]$Executable, [string[]]$CommandArgs)
+    & $Executable @CommandArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "$Executable failed with exit code $LASTEXITCODE."
+    }
+}
+
 Write-Host "=== SYNORA Setup (Windows) ===" -ForegroundColor Cyan
 
 if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
     throw "Python 3.10-3.13 is required on PATH."
 }
-if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
     throw "Node.js and npm are required on PATH."
 }
+Invoke-Checked python @("-c", "import sys; sys.exit(not ((3, 11) <= sys.version_info[:2] <= (3, 13)))")
+Invoke-Checked node @("-e", "const [major, minor] = process.versions.node.split('.').map(Number); process.exit(major > 22 || major === 22 && minor >= 12 || major === 20 && minor >= 19 ? 0 : 1)")
+if ($DownloadModels) { $WithAI = $true }
 
 if (-not (Test-Path $VenvPython)) {
     Write-Host "Creating Python virtual environment in backend\.venv..."
-    python -m venv (Join-Path $BackendDir ".venv")
+    Invoke-Checked python @("-m", "venv", (Join-Path $BackendDir ".venv"))
 }
 
 Write-Host "Installing base Python dependencies..."
-& $VenvPython -m pip install --upgrade pip
-& $VenvPython -m pip install -r (Join-Path $BackendDir "requirements.txt")
+Invoke-Checked $VenvPython @("-m", "pip", "install", "--upgrade", "pip>=26.2", "setuptools>=84.1.0")
+Invoke-Checked $VenvPython @("-m", "pip", "install", "-r", (Join-Path $BackendDir "requirements.txt"))
 
 Write-Host "Checking local spaCy English NER model (en_core_web_sm)..."
 & $VenvPython -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('en_core_web_sm') else 1)"
@@ -37,7 +48,7 @@ if ($LASTEXITCODE -ne 0) {
 
 if ($WithAI) {
     Write-Host "Installing optional AI packages (PyTorch, Transformers, Whisper, IndicTransToolkit)..."
-    & $VenvPython -m pip install -r (Join-Path $BackendDir "requirements-ai.txt")
+    Invoke-Checked $VenvPython @("-m", "pip", "install", "-r", (Join-Path $BackendDir "requirements-ai.txt"))
     # Refresh current session PATH from Registry + WinGet FFmpeg packages before checking
     $regPath = @(
         [Environment]::GetEnvironmentVariable("Path", "Machine"),
@@ -55,8 +66,7 @@ if ($WithAI) {
 
 if ($DownloadModels) {
     Write-Host "Downloading explicit offline model weights to user cache (no account required)..."
-    & $VenvPython -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-small-en-v1.5'); snapshot_download('prajdabre/rotary-indictrans2-en-indic-dist-200M'); snapshot_download('prajdabre/rotary-indictrans2-indic-en-dist-200M'); print('HuggingFace models ready.')"
-    & $VenvPython -c "import whisper; whisper.load_model('base'); print('Whisper base model ready.')"
+    Invoke-Checked $VenvPython @((Join-Path $BackendDir "download_models.py"))
 }
 
 $EnvFile = Join-Path $BackendDir ".env"
@@ -69,7 +79,7 @@ if (-not (Test-Path $EnvFile)) {
 Write-Host "Installing frontend Node dependencies..."
 Push-Location $RepoRoot
 try {
-    npm install
+    Invoke-Checked npm.cmd @("ci")
 } finally {
     Pop-Location
 }

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 
-client = TestClient(app)
+client = TestClient(app, base_url="http://127.0.0.1:8000")
 
 
 def _upload_change_doc(filename: str, content: bytes, mime: str = "text/plain") -> str:

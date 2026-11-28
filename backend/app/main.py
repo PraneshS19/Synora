@@ -1,10 +1,12 @@
 import importlib.util
 import shutil
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
-from fastapi.responses import Response as FastAPIResponse
+from fastapi.responses import JSONResponse, Response as FastAPIResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.staticfiles import StaticFiles
 
-from app.config import settings
+from app.config import BACKEND_DIR, settings
 from app.services.storage import storage_service
 from app.services.rag_service import rag_service
 from app.services.translation_service import translation_service
@@ -52,10 +54,16 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if request.url.path.startswith("/api/") and origin and origin not in settings.CORS_ORIGINS:
+        local_origins = {f"http://{host}:{settings.PORT}" for host in ("127.0.0.1", "localhost")}
+        if origin not in local_origins:
+            return JSONResponse({"detail": "Origin is not allowed."}, status_code=403)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -245,12 +253,13 @@ def get_shield_job(job_id: str):
 
 @app.post("/api/shield/jobs/{job_id}/redact", response_model=ShieldRedactResponse)
 def redact_shield_job(job_id: str, req: ShieldRedactRequest):
-    return shield_service.redact_job(
-        job_id=job_id,
-        selected_finding_ids=req.selectedFindingIds,
-        manual_terms=req.manualTerms,
-        output_format=req.outputFormat,
-    )
+    with shield_service.export_lock:
+        return shield_service.redact_job(
+            job_id=job_id,
+            selected_finding_ids=req.selectedFindingIds,
+            manual_terms=req.manualTerms,
+            output_format=req.outputFormat,
+        )
 
 
 @app.get("/api/shield/jobs/{job_id}/verification", response_model=ShieldVerificationReport)
@@ -262,7 +271,8 @@ def get_shield_verification(job_id: str):
 def download_shield_output(job_id: str, kind: str = "redacted"):
     if kind not in ("redacted", "sanitized_txt", "report"):
         raise HTTPException(status_code=400, detail="Invalid download kind. Choose 'redacted', 'sanitized_txt', or 'report'.")
-    file_bytes, content_type, filename = shield_service.get_download_artifact(job_id, kind=kind)
+    with shield_service.export_lock:
+        file_bytes, content_type, filename = shield_service.get_download_artifact(job_id, kind=kind)
     return FastAPIResponse(
         content=file_bytes,
         media_type=content_type,
@@ -275,8 +285,9 @@ def download_shield_output(job_id: str, kind: str = "redacted"):
 
 @app.delete("/api/shield/jobs/{job_id}")
 def delete_shield_job(job_id: str):
-    if not shield_service.delete_job(job_id):
-        raise HTTPException(status_code=404, detail="IndicShield job not found.")
+    with shield_service.export_lock:
+        if not shield_service.delete_job(job_id):
+            raise HTTPException(status_code=404, detail="IndicShield job not found.")
     return {"deleted": True, "id": job_id}
 
 
@@ -412,3 +423,7 @@ def download_meeting_docx(job_id: str):
 @app.put("/api/meetings/jobs/{job_id}/draft", response_model=MeetingJobResponse)
 def update_meeting_draft(job_id: str, req: UpdateMeetingDraftRequest):
     return meeting_service.update_draft(job_id=job_id, new_draft=req.draft)
+
+
+if settings.ENVIRONMENT == "production":
+    app.mount("/", StaticFiles(directory=BACKEND_DIR.parent / "dist", html=True), name="frontend")

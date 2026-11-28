@@ -7,6 +7,17 @@ if (-not (Test-Path $VenvPython)) {
     throw "backend\.venv not found. Run .\setup.ps1 first."
 }
 
+foreach ($servicePort in @(8000, 5173)) {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $servicePort)
+    try {
+        $listener.Start()
+    } catch {
+        throw "Port $servicePort is unavailable. Stop the conflicting service before launching SYNORA."
+    } finally {
+        $listener.Stop()
+    }
+}
+
 # Include WinGet FFmpeg path in current session if installed via winget
 $WingetFfmpeg = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Recurse -Filter "ffmpeg.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($WingetFfmpeg) {
@@ -15,18 +26,18 @@ if ($WingetFfmpeg) {
 
 Write-Host "Starting SYNORA Backend (http://127.0.0.1:8000) and Frontend (http://localhost:5173)..." -ForegroundColor Cyan
 
-$NpmCmd = (Get-Command npm.cmd -ErrorAction SilentlyContinue).Source
-if (-not $NpmCmd) { $NpmCmd = "npm" }
-
-$backendProc = Start-Process -FilePath $VenvPython -ArgumentList "run.py" -WorkingDirectory $BackendDir -PassThru
-$frontendProc = Start-Process -FilePath $NpmCmd -ArgumentList "run", "dev" -WorkingDirectory $RepoRoot -PassThru
-
-Write-Host "Backend PID: $($backendProc.Id) | Frontend PID: $($frontendProc.Id)"
-Write-Host "Open http://localhost:5173 in your browser. Press Ctrl+C in this window or close spawned windows to stop."
+$Node = (Get-Command node -ErrorAction Stop).Source
+$backendProc = $null
+$frontendProc = $null
 
 try {
-    Wait-Process -Id $backendProc.Id, $frontendProc.Id
+    $backendProc = Start-Process -FilePath $VenvPython -ArgumentList "run.py" -WorkingDirectory $BackendDir -WindowStyle Hidden -PassThru
+    $frontendProc = Start-Process -FilePath $Node -ArgumentList "node_modules/vite/bin/vite.js" -WorkingDirectory $RepoRoot -WindowStyle Hidden -PassThru
+    Write-Host "Open http://localhost:5173 in your browser. Press Ctrl+C to stop both services."
+    while (-not $backendProc.HasExited -and -not $frontendProc.HasExited) { Start-Sleep -Milliseconds 250 }
+    if ($backendProc.HasExited) { throw "Backend exited with code $($backendProc.ExitCode)." }
+    throw "Frontend exited with code $($frontendProc.ExitCode)."
 } finally {
-    if (-not $backendProc.HasExited) { Stop-Process -Id $backendProc.Id -Force -ErrorAction SilentlyContinue }
-    if (-not $frontendProc.HasExited) { Stop-Process -Id $frontendProc.Id -Force -ErrorAction SilentlyContinue }
+    if ($backendProc -and -not $backendProc.HasExited) { Stop-Process -Id $backendProc.Id -ErrorAction SilentlyContinue }
+    if ($frontendProc -and -not $frontendProc.HasExited) { Stop-Process -Id $frontendProc.Id -ErrorAction SilentlyContinue }
 }

@@ -220,9 +220,11 @@ class RagService:
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT rc.id, rc.file_id, uf.original_name, rc.page_number, rc.section_title, rc.text, rc.embedding_json
+                SELECT rc.id, rc.file_id, uf.original_name, rc.page_number, rc.section_title, rc.text,
+                       rc.embedding_json, collections.embedding_model
                 FROM rag_chunks rc
                 JOIN uploaded_files uf ON rc.file_id = uf.id
+                JOIN rag_collections collections ON rc.collection_id = collections.id
                 WHERE rc.collection_id = ?
                 """,
                 (collection_id,)
@@ -238,7 +240,12 @@ class RagService:
 
         # Verify embedding model compatibility before calculating similarities
         embedding_provider = get_embedding_provider()
-        if col.embeddingDim and embedding_provider.dimension != col.embeddingDim:
+        stored_model = rows[0]["embedding_model"]
+        if (
+            (col.embeddingDim and embedding_provider.dimension != col.embeddingDim)
+            or (stored_model and embedding_provider.model_name != stored_model)
+            or (col.embeddingProvider and embedding_provider.provider_name != col.embeddingProvider)
+        ):
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -273,6 +280,25 @@ class RagService:
             )
 
         top_chunks = chunk_data[:4]
+        llm_provider = get_llm_provider()
+        if isinstance(llm_provider, LocalExtractiveLLMProvider):
+            matches = llm_provider.extract(question, [row["text"] for _, row in top_chunks])
+            if not matches and embedding_provider.provider_name == "sentence_transformers" and best_sim >= 0.65:
+                matches = [(0, top_chunks[0][1]["text"])]
+            answer = " ".join(sentence for _, sentence in matches) or llm_provider.NO_EVIDENCE
+            return QuestionResponse(
+                answer=answer,
+                citations=[
+                    Citation(
+                        fileId=row["file_id"], name=row["original_name"], page=row["page_number"],
+                        section=row["section_title"], excerpt=sentence,
+                    )
+                    for index, sentence in matches
+                    for row in [top_chunks[index][1]]
+                ],
+                evidenceFound=bool(matches),
+                providerUsed=llm_provider.__class__.__name__,
+            )
         
         # Build citations
         citations: list[Citation] = []
@@ -297,27 +323,15 @@ class RagService:
             "Do not guess or assume. If the context does not state the answer, reply that evidence is insufficient."
         )
 
-        llm_provider = get_llm_provider()
         answer = llm_provider.generate(prompt, system_instruction=system_instruction)
 
         # Check if answer indicates lack of evidence
-        is_evidence_found = (
+        is_evidence_found = bool(answer) and (
             "not contain sufficient evidence" not in answer.lower()
             and "no direct statement was found" not in answer.lower()
             and "no sufficient evidence" not in answer.lower()
             and "insufficient evidence" not in answer.lower()
         )
-
-        # When semantic embeddings retrieved a strong match (>=0.65) using synonyms rather than exact keywords,
-        # surface the top grounded passage directly rather than discarding semantic retrieval.
-        if (
-            not is_evidence_found
-            and embedding_provider.provider_name == "sentence_transformers"
-            and best_sim >= 0.65
-            and isinstance(llm_provider, LocalExtractiveLLMProvider)
-        ):
-            answer = top_chunks[0][1]["text"]
-            is_evidence_found = True
 
         return QuestionResponse(
             answer=answer,

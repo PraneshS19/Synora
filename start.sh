@@ -14,13 +14,15 @@ cleanup() {
   [ -n "${BACK_PID:-}" ] && kill "$BACK_PID" 2>/dev/null || true
   [ -n "${FRONT_PID:-}" ] && kill "$FRONT_PID" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "Starting SYNORA Backend (http://127.0.0.1:8000) and Frontend (http://localhost:5173)..."
-(cd "$BACKEND_DIR" && "$VENV_PY" run.py) &
+(cd "$BACKEND_DIR" && exec "$VENV_PY" run.py) &
 BACK_PID=$!
 
-(cd "$REPO_ROOT" && npm run dev) &
+(cd "$REPO_ROOT" && exec node node_modules/vite/bin/vite.js) &
 FRONT_PID=$!
 
-wait "$BACK_PID" "$FRONT_PID"
+wait -n "$BACK_PID" "$FRONT_PID"

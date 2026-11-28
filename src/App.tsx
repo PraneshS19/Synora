@@ -16,7 +16,6 @@ import {
   downloadTranslatedDocument,
   createMeetingJob,
   getMeetingJob,
-  getLatestMeetingJob,
   updateMeetingDraft,
   transcribeMeetingAudio,
   listMeetingJobs,
@@ -54,13 +53,14 @@ function ScrollReveal({ children, className = '', id }: { children: ReactNode; c
 function Icon({ children }: { children: ReactNode }) { return <span className="icon" aria-hidden="true">{children}</span> }
 
 function BackDock({ route, navigate }: { route: Route; navigate: (route: Route) => void }) {
-  if (route.kind === 'landing') return null
   const [visible, setVisible] = useState(true)
   useEffect(() => {
+    if (route.kind === 'landing') return
     let lastY = window.scrollY, frame = 0
     const onScroll = () => { if (frame) return; frame = requestAnimationFrame(() => { const y = window.scrollY, delta = y - lastY; if (y <= 8) setVisible(true); else if (Math.abs(delta) > 8) setVisible(delta < 0); lastY = y; frame = 0 }) }
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior }); setVisible(true); addEventListener('scroll', onScroll, { passive: true }); return () => { removeEventListener('scroll', onScroll); if (frame) cancelAnimationFrame(frame) }
   }, [route.kind, 'id' in route ? route.id : ''])
+  if (route.kind === 'landing') return null
   const back = route.kind === 'suite' ? { kind: 'landing' } as Route : route.kind === 'workflow' ? { kind: 'suite' } as Route : { kind: 'workflow', id: route.id } as Route
   const forward = route.kind === 'workflow' ? { kind: 'workspace', id: route.id } as Route : null
   return <nav className={`nav-dock ${visible ? '' : 'is-hidden'}`} aria-label="Page navigation">
@@ -183,10 +183,41 @@ function FileInput({ label, accept = '.txt,.pdf' }: { label: string; accept?: st
 type LocalFile = { id: string; file: File }
 const formatBytes = (bytes: number) => bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 
-function FileQueue({ title, accept, files, onChange, multiple = true, maxMb = 20, hint }: { title: string; accept: string[]; files: LocalFile[]; onChange: (files: LocalFile[]) => void; multiple?: boolean; maxMb?: number; hint: string }) {
+function FileQueue({ title, accept, files, onChange, multiple = true, maxMb = 20, hint, disabled = false }: { title: string; accept: string[]; files: LocalFile[]; onChange: (files: LocalFile[]) => void; multiple?: boolean; maxMb?: number; hint: string; disabled?: boolean }) {
   const input = useRef<HTMLInputElement>(null), [error, setError] = useState<string>(), [dragging, setDragging] = useState(false)
   const add = (list: FileList | null) => { if (!list) return; const incoming = Array.from(list), next: LocalFile[] = []; for (const file of incoming) { const extension = `.${file.name.split('.').pop()?.toLowerCase()}`; if (!accept.includes(extension)) { setError(`${file.name} is not a supported file type.`); continue } if (file.size > maxMb * 1024 * 1024) { setError(`${file.name} exceeds the ${maxMb} MB limit.`); continue } if (files.some((item) => item.file.name === file.name && item.file.size === file.size) || next.some((item) => item.file.name === file.name && item.file.size === file.size)) { setError(`${file.name} is already selected.`); continue } next.push({ id: `${file.name}-${file.size}-${file.lastModified}`, file }) } if (next.length) { setError(undefined); onChange(multiple ? [...files, ...next] : [next[0]]) } }
-  return <section className={`file-queue ${dragging ? 'is-dragging' : ''}`}><input ref={input} className="visually-hidden" type="file" accept={accept.join(',')} multiple={multiple} onChange={(event) => add(event.target.files)} /><div className="queue-dropzone" role="button" tabIndex={0} onClick={() => input.current?.click()} onKeyDown={(event) => event.key === 'Enter' && input.current?.click()} onDragOver={(event) => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); add(event.dataTransfer.files) }}><b>{title}</b><span>{hint}</span><span className="queue-action">Choose files or drag them here</span></div>{error && <p className="upload-error" role="alert">{error}</p>}{files.length ? <ul className="file-list" aria-label={`${title} selected files`}>{files.map(({ id, file }) => <li key={id}><span><b>{file.name}</b><small>{file.type || file.name.split('.').pop()?.toUpperCase()} · {formatBytes(file.size)} · Selected locally</small></span><button className="icon-button" type="button" aria-label={`Remove ${file.name}`} onClick={() => onChange(files.filter((item) => item.id !== id))}>×</button></li>)}</ul> : <p className="queue-empty">No files selected.</p>}</section>
+  return (
+    <section className={`file-queue ${dragging ? 'is-dragging' : ''}`}>
+      <input ref={input} className="visually-hidden" tabIndex={-1} aria-label={title} type="file"
+        accept={accept.join(',')} multiple={multiple} disabled={disabled}
+        onChange={(event) => { add(event.target.files); event.target.value = '' }} />
+      <div className="queue-dropzone" role="button" tabIndex={disabled ? -1 : 0} aria-disabled={disabled}
+        onClick={() => { if (!disabled) input.current?.click() }}
+        onKeyDown={(event) => {
+          if (!disabled && (event.key === 'Enter' || event.key === ' ')) {
+            event.preventDefault()
+            input.current?.click()
+          }
+        }}
+        onDragOver={(event) => { event.preventDefault(); if (!disabled) setDragging(true) }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => { event.preventDefault(); setDragging(false); if (!disabled) add(event.dataTransfer.files) }}>
+        <b>{title}</b><span>{hint}</span><span className="queue-action">Choose files or drag them here</span>
+      </div>
+      {error && <p className="upload-error" role="alert">{error}</p>}
+      {files.length ? (
+        <ul className="file-list" aria-label={`${title} selected files`}>
+          {files.map(({ id, file }) => (
+            <li key={id}>
+              <span><b>{file.name}</b><small>{file.type || file.name.split('.').pop()?.toUpperCase()} · {formatBytes(file.size)} · Selected locally</small></span>
+              <button className="icon-button" type="button" disabled={disabled} aria-label={`Remove ${file.name}`}
+                onClick={() => onChange(files.filter((item) => item.id !== id))}>×</button>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="queue-empty">No files selected.</p>}
+    </section>
+  )
 }
 
 function RagWorkspace() {
@@ -200,7 +231,7 @@ function RagWorkspace() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const handleAsk = async () => {
+  const handleAsk = async (reindex = false) => {
     if (!ragFiles.length) {
       setError('Please add at least one document to the collection.')
       return
@@ -214,7 +245,7 @@ function RagWorkspace() {
     setIsLoading(true)
 
     try {
-      let currentCollection = collection
+      let currentCollection = reindex ? null : collection
       if (!currentCollection) {
         setStatusMessage('Uploading documents to secure local storage...')
         const uploaded = await uploadFiles(ragFiles.map((f) => f.file), 'rag')
@@ -243,7 +274,12 @@ function RagWorkspace() {
         Collection name
         <input
           value={collectionName}
-          onChange={(e) => setCollectionName(e.target.value)}
+          disabled={isLoading}
+          onChange={(e) => {
+            setCollectionName(e.target.value)
+            setCollection(null)
+            setResult(null)
+          }}
           placeholder="e.g. Admissions policies"
         />
       </label>
@@ -251,6 +287,7 @@ function RagWorkspace() {
         title="Add documents to start a collection"
         accept={documentTypes}
         files={ragFiles}
+        disabled={isLoading}
         onChange={(files) => {
           setRagFiles(files)
           setCollection(null)
@@ -269,6 +306,7 @@ function RagWorkspace() {
         Question
         <textarea
           value={question}
+          disabled={isLoading}
           onChange={(e) => setQuestion(e.target.value)}
           placeholder="Ask a question grounded in your collection…"
         />
@@ -282,11 +320,7 @@ function RagWorkspace() {
                 type="button"
                 className="button secondary"
                 style={{ fontSize: '12px', padding: '4px 10px' }}
-                onClick={() => {
-                  setCollection(null)
-                  setError(null)
-                  handleAsk()
-                }}
+                onClick={() => void handleAsk(true)}
               >
                 Re-index collection with active provider
               </button>
@@ -303,7 +337,7 @@ function RagWorkspace() {
       <button
         className="button primary"
         disabled={!ragFiles.length || !question.trim() || isLoading}
-        onClick={handleAsk}
+        onClick={() => void handleAsk()}
       >
         {isLoading ? 'Processing…' : 'Ask collection'}
       </button>
@@ -458,6 +492,7 @@ function TranslateWorkspace() {
         title="Upload institutional document"
         accept={documentTypes}
         files={translateFiles}
+        disabled={isLoading}
         onChange={(files) => {
           setTranslateFiles(files)
           setJob(null)
@@ -467,7 +502,7 @@ function TranslateWorkspace() {
       <div className="two-up">
         <label className="field">
           Source language
-          <select value={sourceLang} onChange={(e) => setSourceLang(e.target.value)}>
+          <select value={sourceLang} disabled={isLoading} onChange={(e) => setSourceLang(e.target.value)}>
             <option>English</option>
             <option>Tamil</option>
             <option>Hindi</option>
@@ -478,7 +513,7 @@ function TranslateWorkspace() {
         </label>
         <label className="field">
           Target language
-          <select value={targetLang} onChange={(e) => setTargetLang(e.target.value)}>
+          <select value={targetLang} disabled={isLoading} onChange={(e) => setTargetLang(e.target.value)}>
             <option>Tamil</option>
             <option>Hindi</option>
             <option>Telugu</option>
@@ -494,6 +529,7 @@ function TranslateWorkspace() {
         Optional source text
         <textarea
           value={sourceText}
+          disabled={isLoading}
           onChange={(e) => setSourceText(e.target.value)}
           placeholder="Paste a short passage only when a document is not available…"
         />
@@ -637,14 +673,16 @@ function MeetingWorkspace() {
   const [savedDrafts, setSavedDrafts] = useState<MeetingJob[]>([])
   const [isLoadingSaved, setIsLoadingSaved] = useState(false)
   const [isDownloading, setIsDownloading] = useState<string | null>(null)
+  const [isRestoring, setIsRestoring] = useState(true)
 
   const refreshSavedDrafts = async () => {
     try {
       setIsLoadingSaved(true)
       const list = await listMeetingJobs()
       setSavedDrafts(list)
+      return list
     } catch {
-      // Graceful fallback
+      return []
     } finally {
       setIsLoadingSaved(false)
     }
@@ -654,7 +692,7 @@ function MeetingWorkspace() {
   useEffect(() => {
     let isMounted = true
     const restoreActiveJob = async () => {
-      refreshSavedDrafts()
+      const savedJobs = await refreshSavedDrafts()
       const activeJobId = localStorage.getItem('synora_active_meeting_job_id')
       let loadedJob: MeetingJob | null = null
 
@@ -666,15 +704,11 @@ function MeetingWorkspace() {
         }
       }
 
-      if (!loadedJob) {
-        try {
-          loadedJob = await getLatestMeetingJob()
-        } catch {
-          // No latest job
-        }
-      }
+      loadedJob ??= savedJobs[0] ?? null
 
-      if (isMounted && loadedJob) {
+      if (!isMounted) return
+      setIsRestoring(false)
+      if (loadedJob) {
         setJob(loadedJob)
         if (loadedJob.draft) {
           setDraft(loadedJob.draft)
@@ -1049,6 +1083,7 @@ function MeetingWorkspace() {
             Meeting Title
             <input
               value={draft ? draft.title : meetingTitle}
+              disabled={isRestoring || isLoading || isTranscribing}
               onChange={(e) => {
                 const val = e.target.value
                 setMeetingTitle(val)
@@ -1064,6 +1099,7 @@ function MeetingWorkspace() {
             title="Upload audio recording"
             accept={['.mp3', '.wav', '.m4a']}
             files={audioFiles}
+            disabled={isRestoring || isLoading || isTranscribing}
             onChange={(files) => {
               setAudioFiles(files)
               setJob(null)
@@ -1077,6 +1113,7 @@ function MeetingWorkspace() {
             title="Upload transcript"
             accept={['.txt', '.docx', '.pdf', '.vtt', '.srt']}
             files={transcriptFiles}
+            disabled={isRestoring || isLoading || isTranscribing}
             onChange={(files) => {
               setTranscriptFiles(files)
               setJob(null)
@@ -1112,7 +1149,7 @@ function MeetingWorkspace() {
             <button
               type="button"
               className="button primary"
-              disabled={(!audioFiles.length && !transcriptFiles.length && !transcriptText.trim()) || isLoading || isTranscribing}
+              disabled={(!audioFiles.length && !transcriptFiles.length && !transcriptText.trim()) || isRestoring || isLoading || isTranscribing}
               onClick={handleGenerate}
             >
               {isLoading ? 'Generating draft minutes…' : 'Generate draft minutes'}
@@ -1137,7 +1174,7 @@ function MeetingWorkspace() {
               value={transcriptText}
               onChange={(e) => setTranscriptText(e.target.value)}
               placeholder="Transcribed audio or extracted transcript text will appear here with segment timestamps [MM:SS]. You can also paste or type dialogue directly here..."
-              disabled={isTranscribing || isLoading}
+              disabled={isRestoring || isTranscribing || isLoading}
             />
             {transcriptText.trim() && (
               <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
@@ -2169,7 +2206,7 @@ function ShieldWorkspace() {
                 )}
 
                 <div style={{ marginTop: '14px', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                  {job.redactedAvailable && (job.verification.passed || job.verification.outputFormat === 'txt') && (
+                  {job.redactedAvailable && job.verification.passed && job.verification.outputFormat !== 'txt' && (
                     <button
                       type="button"
                       className="button secondary"
@@ -2188,7 +2225,7 @@ function ShieldWorkspace() {
                       disabled={downloadingKind !== null}
                       onClick={() => handleDownload('sanitized_txt')}
                     >
-                      {downloadingKind === 'sanitized_txt' ? 'Preparing TXT…' : '⬇ Download sanitized TXT'}
+                      {downloadingKind === 'sanitized_txt' ? 'Preparing TXT…' : '⬇ Download redacted extracted text'}
                     </button>
                   )}
                   <button

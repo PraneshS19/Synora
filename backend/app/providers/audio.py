@@ -1,4 +1,7 @@
+import hashlib
+import os
 import shutil
+import subprocess
 import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -8,6 +11,14 @@ from app.services.extractor import DocumentPassage
 
 _WHISPER_MODEL_CACHE: dict[tuple[str, str], object] = {}
 _WHISPER_LOCK = threading.Lock()
+_WHISPER_INFERENCE_LOCK = threading.Lock()
+
+
+def _checkpoint_path(model_size: str, whisper) -> Path:
+    if model_size not in whisper.available_models():
+        raise RuntimeError("Select an official Whisper model name in WHISPER_MODEL_SIZE.")
+    cache = Path(os.getenv("XDG_CACHE_HOME", Path.home() / ".cache")) / "whisper"
+    return cache / f"{model_size}.pt"
 
 class AudioTranscriptionProvider(ABC):
     @abstractmethod
@@ -68,8 +79,18 @@ class WhisperAudioProvider(AudioTranscriptionProvider):
                 if cache_key in _WHISPER_MODEL_CACHE:
                     self._model = _WHISPER_MODEL_CACHE[cache_key]
                     return
+                checkpoint = _checkpoint_path(self.model_size, whisper)
+                if not checkpoint.is_file():
+                    raise RuntimeError("Whisper weights are unavailable locally. Run setup with model downloads.")
+                expected_hash = whisper._MODELS[self.model_size].split("/")[-2]
+                digest = hashlib.sha256()
+                with checkpoint.open("rb") as handle:
+                    for block in iter(lambda: handle.read(1024 * 1024), b""):
+                        digest.update(block)
+                if digest.hexdigest() != expected_hash:
+                    raise RuntimeError("Whisper checkpoint verification failed. Run setup with model downloads.")
                 try:
-                    self._model = whisper.load_model(self.model_size, device=resolved_device)
+                    self._model = whisper.load_model(str(checkpoint), device=resolved_device)
                     _WHISPER_MODEL_CACHE[cache_key] = self._model
                 except Exception as e:
                     err_str = str(e)
@@ -87,7 +108,31 @@ class WhisperAudioProvider(AudioTranscriptionProvider):
         self._ensure_model()
 
         try:
-            result = self._model.transcribe(str(audio_path))
+            import numpy as np
+
+            sample_rate = 16_000
+            max_seconds = settings.MAX_AUDIO_MINUTES * 60
+            with _WHISPER_INFERENCE_LOCK:
+                decoded = subprocess.run(
+                    [
+                        "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+                        "-i", str(audio_path), "-t", str(max_seconds + 1),
+                        "-f", "s16le", "-ac", "1", "-ar", str(sample_rate), "pipe:1",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    timeout=120,
+                    check=True,
+                )
+                if len(decoded.stdout) > max_seconds * sample_rate * 2:
+                    raise RuntimeError(f"Audio duration exceeds the {settings.MAX_AUDIO_MINUTES}-minute limit.")
+                samples = np.frombuffer(decoded.stdout, dtype="<i2").astype(np.float32)
+                samples /= 32768.0
+                if not samples.any():
+                    raise RuntimeError("The audio file contains no audible speech or usable content.")
+                result = self._model.transcribe(samples, fp16=self._resolve_device() == "cuda")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError("FFmpeg could not decode the recording within the allowed time.") from exc
         except Exception as e:
             err_name = type(e).__name__
             err_str = str(e)
@@ -100,16 +145,6 @@ class WhisperAudioProvider(AudioTranscriptionProvider):
             raise RuntimeError(f"Whisper audio transcription failed: {sanitized}")
 
         segments = result.get("segments", [])
-
-        # Duration limit check
-        if segments:
-            total_duration_sec = max((float(s.get("end", 0.0)) for s in segments), default=0.0)
-            max_duration_sec = getattr(settings, "MAX_AUDIO_MINUTES", 180) * 60
-            if total_duration_sec > max_duration_sec:
-                raise RuntimeError(
-                    f"Audio duration ({total_duration_sec / 60:.1f} minutes) exceeds the maximum limit "
-                    f"of {getattr(settings, 'MAX_AUDIO_MINUTES', 180)} minutes."
-                )
 
         # Empty / inaudible recording check
         raw_text = result.get("text", "").strip()

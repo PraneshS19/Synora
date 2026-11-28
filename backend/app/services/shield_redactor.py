@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Optional
 
 import docx
+from defusedxml.ElementTree import fromstring
 from docx.oxml.ns import qn
 
 from app.config import settings
@@ -107,23 +108,39 @@ def extract_shield_blocks(file_path: Path) -> dict:
 
     if ext == ".docx":
         doc = docx.Document(str(file_path))
-        # Inspect archive for comments, tracked changes, embedded OLE, textboxes
-        try:
-            with zipfile.ZipFile(file_path, "r") as zf:
-                names = set(zf.namelist())
-                if "word/comments.xml" in names:
-                    unsupported.append("DOCX comments (word/comments.xml) detected; comments will be stripped on redaction.")
-                doc_xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
-                if "<w:ins " in doc_xml or "<w:del " in doc_xml:
-                    unsupported.append("Tracked changes (<w:ins>/<w:del>) detected; accept or reject revisions for reliable redaction.")
-                if "<w:txbxContent" in doc_xml:
-                    unsupported.append("Floating text boxes (<w:txbxContent>) detected; verify or use sanitized TXT if sensitive data resides in text boxes.")
-                if "<w:vanish" in doc_xml:
-                    unsupported.append("Hidden text formatting (<w:vanish/>) detected; hidden XML runs may require sanitized TXT export.")
-                if "oleObject" in doc_xml or any(n.startswith("word/embeddings/") for n in names):
-                    unsupported.append("Embedded objects detected; binary embeddings cannot be partially redacted in DOCX.")
-        except Exception:
-            pass
+        with zipfile.ZipFile(file_path, "r") as zf:
+            names = set(zf.namelist())
+            tags: set[str] = set()
+            has_external_links = False
+            has_custom_content = False
+            for name in names:
+                if name.startswith("word/") and name.endswith(".xml"):
+                    tags.update(node.tag for node in fromstring(zf.read(name)).iter())
+                if name.endswith(".rels"):
+                    has_external_links |= any(
+                        node.get("TargetMode") == "External" for node in fromstring(zf.read(name)).iter()
+                    )
+                if name.startswith("customXml/") and name.endswith(".xml"):
+                    root = fromstring(zf.read(name))
+                    empty_bibliography = (
+                        root.tag == "{http://schemas.openxmlformats.org/officeDocument/2006/bibliography}Sources"
+                        and not len(root) and not (root.text or "").strip()
+                        and root.attrib == {"SelectedStyle": "/APA.XSL", "StyleName": "APA"}
+                    )
+                    properties = root.tag == "{http://schemas.openxmlformats.org/officeDocument/2006/customXml}datastoreItem"
+                    has_custom_content |= not (empty_bibliography or properties)
+            if any(name.startswith("word/comments") for name in names):
+                unsupported.append("DOCX comments detected.")
+            if tags.intersection(qn(f"w:{tag}") for tag in ("ins", "del", "moveFrom", "moveTo")):
+                unsupported.append("Tracked changes detected.")
+            if qn("w:txbxContent") in tags:
+                unsupported.append("Floating text boxes detected.")
+            if qn("w:vanish") in tags or qn("w:webHidden") in tags:
+                unsupported.append("Hidden text formatting detected.")
+            if has_custom_content or any(name.startswith(("word/embeddings/", "word/media/")) for name in names):
+                unsupported.append("Embedded objects, images or custom XML detected.")
+            if has_external_links:
+                unsupported.append("External links or linked resources detected.")
 
         para_idx = 0
         for p in doc.paragraphs:
@@ -342,12 +359,15 @@ def build_sanitized_txt(
                 spans.append((found, found + len(t), "[REDACTED:MANUAL]"))
                 pos = found + len(t)
 
-        # Resolve overlaps right-to-left
+        # Merge overlapping spans before replacement so neither target leaves a fragment.
         spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
         clean_spans: list[tuple[int, int, str]] = []
         for sp in spans:
             if not clean_spans or sp[0] >= clean_spans[-1][1]:
                 clean_spans.append(sp)
+            else:
+                start, end, marker = clean_spans[-1]
+                clean_spans[-1] = (start, max(end, sp[1]), marker)
 
         for s_start, s_end, marker in reversed(clean_spans):
             txt = txt[:s_start] + marker + txt[s_end:]
@@ -395,18 +415,21 @@ def redact_and_verify_document(
 
     sanitized_txt_path = redacted_dir / f"{job_id}_sanitized.txt"
     txt_repl_count = build_sanitized_txt(blocks, selected_findings, manual_terms, sanitized_txt_path)
+    text_report = verify_redacted_file(
+        sanitized_txt_path,
+        selected_values=selected_values,
+        selected_count=len(selected_values),
+        redacted_count=txt_repl_count,
+        unmapped_count=0,
+        output_format="txt",
+        extra_warnings=[],
+    )
+    if not text_report.passed:
+        sanitized_txt_path.unlink()
+        sanitized_txt_path = None
 
     if output_format == "txt" or ext == ".txt":
-        report = verify_redacted_file(
-            sanitized_txt_path,
-            selected_values=selected_values,
-            selected_count=len(selected_values),
-            redacted_count=txt_repl_count,
-            unmapped_count=0,
-            output_format="txt",
-            extra_warnings=[],
-        )
-        return sanitized_txt_path, sanitized_txt_path, report
+        return sanitized_txt_path, sanitized_txt_path, text_report
 
     if ext == ".docx":
         out_docx_path = redacted_dir / f"{job_id}_redacted.docx"
@@ -545,34 +568,24 @@ def redact_and_verify_document(
 
                 # Clear non-redaction annotations on page
                 for annot in list(page.annots() or []):
-                    try:
-                        page.delete_annot(annot)
-                    except Exception:
-                        pass
+                    page.delete_annot(annot)
 
             # Remove embedded files and scrub metadata
-            for emb_name in list(doc.embfile_names()):
-                try:
-                    doc.embfile_del(emb_name)
-                    warnings.append(f"Removed embedded file '{emb_name}'.")
-                except Exception:
-                    pass
+            attachments = list(doc.embfile_names())
+            for emb_name in attachments:
+                doc.embfile_del(emb_name)
+            if attachments:
+                warnings.append(f"Removed {len(attachments)} embedded file(s).")
 
             doc.set_metadata({})
-            try:
-                doc.del_xml_metadata()
-            except Exception:
-                pass
-            try:
-                doc.scrub(
-                    metadata=True,
-                    xml_metadata=True,
-                    attached_files=True,
-                    embedded_files=True,
-                    hidden_text=True,
-                )
-            except Exception:
-                pass
+            doc.del_xml_metadata()
+            doc.scrub(
+                metadata=True,
+                xml_metadata=True,
+                attached_files=True,
+                embedded_files=True,
+                hidden_text=True,
+            )
 
             doc.save(str(out_pdf_path), garbage=4, deflate=True, clean=True)
 
@@ -688,7 +701,6 @@ def verify_redacted_file(
         [{"text": cleaned_for_rescan, "location": "Exported Output", "page": None}],
         categories=["AADHAAR", "PAN", "IFSC", "INDIAN_MOBILE", "EMAIL", "CARD_NUMBER"],
     )
-    valid_residual = [d for d in residual_dets if d.validation_status != "checksum_invalid"]
 
     passed = (
         len(residual_masked) == 0
@@ -710,9 +722,9 @@ def verify_redacted_file(
             "Automated checks cover supported text/metadata only and are not an absolute privacy guarantee; use sanitized TXT or inspect the original file."
         )
 
-    if valid_residual:
+    if residual_dets:
         warnings.append(
-            f"{len(valid_residual)} unselected or newly matched pattern(s) remain in the exported document."
+            f"{len(residual_dets)} unselected or newly matched pattern(s) remain in the exported document."
         )
 
     return ShieldVerificationReport(
@@ -721,7 +733,7 @@ def verify_redacted_file(
         redactedCount=redacted_count,
         unmappedCount=unmapped_count,
         residualSelectedMatches=residual_masked,
-        residualPatternDetections=len(valid_residual),
+        residualPatternDetections=len(residual_dets),
         metadataCleared=metadata_cleared,
         outputFormat=output_format,
         warnings=warnings,

@@ -228,7 +228,8 @@ class StorageService:
         if ext in AUDIO_EXTENSIONS and shutil.which("ffmpeg"):
             try:
                 proc = subprocess.run(
-                    ["ffmpeg", "-v", "error", "-i", "pipe:0", "-t", "0.5", "-f", "null", "-"],
+                    ["ffmpeg", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0",
+                     "-t", "0.5", "-f", "null", "-"],
                     input=content,
                     capture_output=True,
                     timeout=5
@@ -288,8 +289,10 @@ class StorageService:
     async def save_upload(self, upload_file: UploadFile, module: str) -> UploadedFileResponse:
         filename = (upload_file.filename or "unnamed").replace("\x00", "")
         # Sanitize filename and prevent path traversal
-        safe_original_name = Path(filename).name[:200] or "unnamed"
+        safe_original_name = filename.replace("\\", "/").rsplit("/", 1)[-1][:200] or "unnamed"
         ext = Path(safe_original_name).suffix.lower()
+        if module.lower() == "shield":
+            safe_original_name = f"document{ext}"
 
         allowed_exts = ALLOWED_EXTENSIONS_BY_MODULE.get(module.lower())
         if not allowed_exts:
@@ -301,7 +304,11 @@ class StorageService:
                 detail=f"File type '{ext}' is not supported for module '{module}'. Allowed: {', '.join(sorted(allowed_exts))}"
             )
 
-        content = await upload_file.read()
+        max_size = settings.MAX_AUDIO_SIZE_MB if ext in AUDIO_EXTENSIONS else settings.MAX_DOC_SIZE_MB
+        max_bytes = max_size * 1024 * 1024
+        if upload_file.size is not None and upload_file.size > max_bytes:
+            raise HTTPException(status_code=400, detail=f"Upload exceeds maximum allowed size of {max_size} MB.")
+        content = await upload_file.read(max_bytes + 1)
         self.validate_file_content(safe_original_name, ext, content, module)
 
         file_id = str(uuid.uuid4())

@@ -46,7 +46,7 @@ The platform is designed around local-first execution: all core workflows—vect
 | Layer | Technologies | Notes |
 | :--- | :--- | :--- |
 | **Frontend** | React 19, TypeScript 7.0, Vite 8.3 | Hash-based routing, dark theme UI, zero UI component libraries |
-| **Backend** | Python 3.10–3.13, FastAPI, Uvicorn | Asynchronous REST API with CORS middleware and security headers |
+| **Backend** | Python 3.11–3.13, FastAPI, Uvicorn | Asynchronous REST API with CORS middleware and security headers |
 | **Data Validation** | Pydantic v2, Python-Multipart | Strict schema enforcement, magic-byte validation, and DOCX ZIP-bomb guards |
 | **Document Processing** | PyPDF 7.x, Python-Docx 1.2+, PyMuPDF 2.2 | Multi-format extraction, ChangeLens structural diffing, and true PDF/DOCX redaction *(PyMuPDF is AGPL-3.0)* |
 | **PII & OCR** | Presidio Analyzer, spaCy (`en_core_web_sm`), RapidOCR / Tesseract | Hybrid regex + Verhoeff/Luhn validation + local NER + offline scanned-PDF OCR |
@@ -102,8 +102,8 @@ All default providers execute 100% offline on your machine. At runtime, SYNORA m
 * **macOS** *(unsupported by dedicated setup scripts; manual setup possible via Python + npm + FFmpeg)*
 
 ### Runtimes and Compilers
-* **Python**: `3.10`, `3.11`, `3.12`, or `3.13` (tested with Python 3.13.1)
-* **Node.js**: `v18.0.0` or higher (tested with Node v20/v22) and `npm`
+* **Python**: `3.11`–`3.13`. The independent Windows audit used Python `3.11.0`.
+* **Node.js**: `20.19+` in the Node 20 series or `22.12+`, with npm. The independent audit used Node `24.11.0` and npm `11.6.1`.
 
 ### System Tools: FFmpeg (Required for Audio Processing)
 FFmpeg is required by OpenAI Whisper and the backend audio decodability validator to decode `.mp3`, `.wav`, and `.m4a` files.
@@ -158,10 +158,9 @@ Convenient setup and launch scripts are provided at the repository root:
   ```
 - **Linux (Fedora / Ubuntu)**:
   ```bash
-  chmod +x setup.sh start.sh
-  ./setup.sh                  # Base setup
-  ./setup.sh --with-ai --download-models   # Optional AI packages + cached weights
-  ./start.sh
+  bash setup.sh                  # Base setup
+  bash setup.sh --with-ai --download-models   # Optional AI packages + cached weights
+  bash start.sh
   ```
 
 > **Note for NVIDIA RTX GPUs (e.g., RTX 4050)**: `backend/requirements-ai.txt` installs standard PyTorch from PyPI (CPU on Windows). For CUDA acceleration on Windows, install CUDA PyTorch into `backend\.venv` using `pip install torch --index-url https://download.pytorch.org/whl/cu124`.
@@ -204,7 +203,7 @@ INFO:     Application startup complete.
 cd synora
 
 # 2. Install Node dependencies
-npm install
+npm ci
 
 # 3. Start the Vite development server
 npm run dev
@@ -243,7 +242,7 @@ python3 run.py
 #### Terminal 2: Frontend
 ```bash
 cd synora
-npm install
+npm ci
 npm run dev
 ```
 
@@ -375,8 +374,8 @@ All configuration is loaded from environment variables and managed in `backend/.
 | `AUDIO_PROVIDER` | `none` | Audio engine: `whisper` (local Whisper STT) or `none` |
 | `SHIELD_NER_PROVIDER` | `auto` | Local Presidio + spaCy `en_core_web_sm` NER (`auto` or `none`) |
 | `SHIELD_OCR_PROVIDER` | `auto` | Scanned PDF OCR engine (`auto`, `tesseract`, `rapidocr`, or `none`) |
-| `INDICTRANS2_EN_INDIC_MODEL` | `ai4bharat/indictrans2-en-indic-dist-200M` *(falls back automatically to cached ungated `prajdabre/rotary-indictrans2-en-indic-dist-200M`)* | Hugging Face checkpoint for En $\rightarrow$ Indic |
-| `INDICTRANS2_INDIC_EN_MODEL` | `ai4bharat/indictrans2-indic-en-dist-200M` *(falls back automatically to cached ungated `prajdabre/rotary-indictrans2-indic-en-dist-200M`)* | Hugging Face checkpoint for Indic $\rightarrow$ En |
+| `INDICTRANS2_EN_INDIC_MODEL` | `prajdabre/rotary-indictrans2-en-indic-dist-200M` | Pinned Hugging Face checkpoint for English to Indic |
+| `INDICTRANS2_INDIC_EN_MODEL` | `prajdabre/rotary-indictrans2-indic-en-dist-200M` | Pinned Hugging Face checkpoint for Indic to English |
 | `WHISPER_MODEL_SIZE` | `base` | Whisper model: `tiny`, `base`, `small`, `medium`, `large-v3` |
 | `WHISPER_DEVICE` | `auto` | Whisper device: `auto` (detects CUDA, falls back to CPU), `cuda`, `cpu` |
 | `MAX_AUDIO_MINUTES` | `180` | Maximum audio duration in minutes (default 3 hours) |
@@ -420,13 +419,13 @@ The backend test suite verifies upload validation, magic bytes verification, emp
 # From backend/ (with FFmpeg on PATH and AI stack installed):
 .\.venv\Scripts\python.exe -m pytest -v
 ```
-*Observed Result: **69 passed, 0 skipped**.*
+See [the independent audit](FINAL_INDEPENDENT_AUDIT.md) for the collected, passed, failed, and skipped counts.
 
 #### Run Base-Only Tests (without optional AI packages or FFmpeg):
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/test_api.py tests/test_changelens.py tests/test_indicshield.py tests/test_security_and_regressions.py -v
 ```
-*Observed Result: **60 passed, 1 skipped** (`test_meeting_audio_live_smoke_test` skips when FFmpeg is absent from `PATH`).*
+The live audio smoke test depends on FFmpeg availability.
 
 ### Frontend Production Build
 
@@ -434,7 +433,16 @@ Verifies TypeScript type safety, module bundling, and CSS asset generation:
 ```powershell
 npm run build
 ```
-*Result: `tsc -b && vite build` passes with **0 errors**, outputting production assets into `dist/`.*
+To serve `dist/` and `/api` together on Windows, run these commands from the repository root.
+
+```powershell
+npm.cmd ci
+npm.cmd run build
+$env:ENVIRONMENT = 'production'
+.\backend\.venv\Scripts\python.exe .\backend\run.py
+```
+
+Open `http://127.0.0.1:8000/`. For a separate Vite preview, run the backend normally and use `npm.cmd run preview` at `http://localhost:4173/`. If an older `backend/.env` overrides `CORS_ORIGINS`, add the preview origin to its list before using preview.
 
 See [`TEST_REPORT.md`](TEST_REPORT.md), [`IMPLEMENTATION_REPORT.md`](IMPLEMENTATION_REPORT.md), [`SECURITY_LIMITATIONS.md`](SECURITY_LIMITATIONS.md), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and [`CHANGELOG.md`](CHANGELOG.md) for detailed release documentation.
 
@@ -465,7 +473,7 @@ See [`TEST_REPORT.md`](TEST_REPORT.md), [`IMPLEMENTATION_REPORT.md`](IMPLEMENTAT
 ### 6. Port Conflicts (`Address already in use: 8000` or `5173`)
 * **Fix**:
   * For backend: Change `PORT=8001` in `backend/.env` and update the proxy target in `vite.config.ts`.
-  * For frontend: Vite automatically offers the next available port (e.g. `5174`).
+  * For frontend: Vite exits when the configured port is occupied. Stop the conflicting service or configure a different port and its corresponding backend origin.
 
 ---
 

@@ -5,6 +5,11 @@ from app.config import settings
 
 _INDICTRANS2_CACHE: dict[str, tuple[Any, Any, str, Any]] = {}
 _INDICTRANS2_LOCK = threading.Lock()
+_INDICTRANS2_INFERENCE_LOCK = threading.Lock()
+CHECKPOINT_REVISIONS = {
+    "prajdabre/rotary-indictrans2-en-indic-dist-200M": "23249dd48107a6207a4ac1fba62789c884458f0f",
+    "prajdabre/rotary-indictrans2-indic-en-dist-200M": "00213ee82929050694b162123bb26a8dc177cdae",
+}
 
 
 class TranslationProvider(ABC):
@@ -27,7 +32,7 @@ class IndicTrans2Provider(TranslationProvider):
     """
     AI4Bharat IndicTrans2 Neural Machine Translation integration.
     Supports English <-> Indic directions using local HuggingFace cache checkpoints.
-    License: MIT / CC-BY 4.0.
+    The supported Rotary checkpoint model cards declare MIT.
     """
 
     _LANG_MAP: dict[str, str] = {
@@ -51,15 +56,6 @@ class IndicTrans2Provider(TranslationProvider):
     def __init__(self) -> None:
         self.model_name: str = settings.INDICTRANS2_EN_INDIC_MODEL
         self._check_dependencies()
-        # Eagerly verify/load default En->Indic bundle so missing weights fail explicitly at init
-        self._tokenizer, self._model, self._device, self._ip = self._load_bundle(
-            self.model_name,
-            fallback_candidates=(
-                "prajdabre/rotary-indictrans2-en-indic-dist-200M",
-                "naklitechie/indictrans2-en-indic-dist-200M",
-                "ai4bharat/indictrans2-en-indic-dist-200M",
-            ),
-        )
 
     @staticmethod
     def _check_dependencies() -> None:
@@ -77,7 +73,7 @@ class IndicTrans2Provider(TranslationProvider):
             except ImportError:
                 missing.append(
                     "IndicTransToolkit "
-                    "(pip install git+https://github.com/VarunGumma/IndicTransToolkit.git)"
+                    "(install backend/requirements-ai.txt)"
                 )
 
         if missing:
@@ -87,7 +83,10 @@ class IndicTrans2Provider(TranslationProvider):
             )
 
     @staticmethod
-    def _load_bundle(model_repo: str, fallback_candidates: tuple[str, ...] = ()) -> tuple[Any, Any, str, Any]:
+    def _load_bundle(model_repo: str) -> tuple[Any, Any, str, Any]:
+        revision = CHECKPOINT_REVISIONS.get(model_repo)
+        if revision is None:
+            raise ValueError("IndicTrans2 requires a supported, pinned checkpoint. See backend/.env.example.")
         with _INDICTRANS2_LOCK:
             if model_repo in _INDICTRANS2_CACHE:
                 return _INDICTRANS2_CACHE[model_repo]
@@ -95,47 +94,18 @@ class IndicTrans2Provider(TranslationProvider):
             import torch
             from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
-            candidates = [model_repo]
-            if "dist-200M" in model_repo:
-                for fb in fallback_candidates:
-                    if fb not in candidates:
-                        candidates.append(fb)
-
-            last_err = None
-            tokenizer = None
-            model = None
-            resolved_name = model_repo
-            for candidate in candidates:
-                if candidate in _INDICTRANS2_CACHE:
-                    return _INDICTRANS2_CACHE[candidate]
-                try:
-                    tokenizer = AutoTokenizer.from_pretrained(
-                        candidate,
-                        trust_remote_code=True,
-                        local_files_only=True,
-                    )
-                    model = AutoModelForSeq2SeqLM.from_pretrained(
-                        candidate,
-                        trust_remote_code=True,
-                        torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
-                        low_cpu_mem_usage=True,
-                        local_files_only=True,
-                    )
-                    resolved_name = candidate
-                    break
-                except (OSError, ValueError, EnvironmentError) as exc:
-                    last_err = exc
-
-            if tokenizer is None or model is None:
-                raise RuntimeError(
-                    f"IndicTrans2 model weights for '{model_repo}' are not present in "
-                    f"the local HuggingFace cache. Download them first:\n"
-                    f"  huggingface-cli download {model_repo}\n"
-                    f"Or choose a different provider: TRANSLATION_PROVIDER=local\n"
-                    f"(Underlying error: {last_err})"
-                )
-
             device = "cuda" if torch.cuda.is_available() else "cpu"
+            options = dict(revision=revision, code_revision=revision, trust_remote_code=True, local_files_only=True)
+            try:
+                tokenizer = AutoTokenizer.from_pretrained(model_repo, **options)
+                model = AutoModelForSeq2SeqLM.from_pretrained(
+                    model_repo, dtype=torch.float16 if device == "cuda" else torch.float32, **options,
+                )
+            except OSError as exc:
+                raise RuntimeError(
+                    f"The pinned IndicTrans2 checkpoint '{model_repo}' is unavailable locally. "
+                    "Run setup with model downloads or select TRANSLATION_PROVIDER=local."
+                ) from exc
             model = model.to(device)
             model.eval()
 
@@ -147,7 +117,6 @@ class IndicTrans2Provider(TranslationProvider):
 
             bundle = (tokenizer, model, device, ip)
             _INDICTRANS2_CACHE[model_repo] = bundle
-            _INDICTRANS2_CACHE[resolved_name] = bundle
             return bundle
 
     @classmethod
@@ -181,10 +150,10 @@ class IndicTrans2Provider(TranslationProvider):
             inputs = tokenizer(
                 batch,
                 padding="longest",
-                truncation=True,
-                max_length=256,
                 return_tensors="pt",
             ).to(device)
+            if inputs.input_ids.shape[1] > 256:
+                raise ValueError("A source segment exceeds 256 model tokens. Split it into shorter paragraphs or sentences.")
 
             with torch.no_grad():
                 generated = model.generate(
@@ -222,34 +191,17 @@ class IndicTrans2Provider(TranslationProvider):
         src_code = self._resolve_lang_code(source_lang)
         tgt_code = self._resolve_lang_code(target_lang)
 
-        if src_code == "eng_Latn" and tgt_code != "eng_Latn":
-            bundle = (self._tokenizer, self._model, self._device, self._ip)
-            return self._run_batch(segments, src_code, tgt_code, bundle)
-
-        if src_code != "eng_Latn" and tgt_code == "eng_Latn":
-            indic_en_bundle = self._load_bundle(
-                settings.INDICTRANS2_INDIC_EN_MODEL,
-                fallback_candidates=(
-                    "prajdabre/rotary-indictrans2-indic-en-dist-200M",
-                    "ai4bharat/indictrans2-indic-en-dist-200M",
-                ),
-            )
-            return self._run_batch(segments, src_code, tgt_code, indic_en_bundle)
-
-        if src_code != "eng_Latn" and tgt_code != "eng_Latn":
-            # Pivot via English when translating between two Indic languages
-            indic_en_bundle = self._load_bundle(
-                settings.INDICTRANS2_INDIC_EN_MODEL,
-                fallback_candidates=(
-                    "prajdabre/rotary-indictrans2-indic-en-dist-200M",
-                    "ai4bharat/indictrans2-indic-en-dist-200M",
-                ),
-            )
-            en_segments = self._run_batch(segments, src_code, "eng_Latn", indic_en_bundle)
-            en_indic_bundle = (self._tokenizer, self._model, self._device, self._ip)
-            return self._run_batch(en_segments, "eng_Latn", tgt_code, en_indic_bundle)
-
-        raise ValueError(f"Unsupported translation direction: {source_lang} -> {target_lang}")
+        if src_code == tgt_code:
+            raise ValueError("Source and target languages must differ.")
+        # Preprocessing and target-tokenizer mode both mutate the shared bundle.
+        with _INDICTRANS2_INFERENCE_LOCK:
+            if src_code != "eng_Latn":
+                indic_en = self._load_bundle(settings.INDICTRANS2_INDIC_EN_MODEL)
+                segments = self._run_batch(segments, src_code, "eng_Latn", indic_en)
+            if tgt_code != "eng_Latn":
+                en_indic = self._load_bundle(self.model_name)
+                segments = self._run_batch(segments, "eng_Latn", tgt_code, en_indic)
+        return segments
 
 
 class NullTranslationProvider(TranslationProvider):
