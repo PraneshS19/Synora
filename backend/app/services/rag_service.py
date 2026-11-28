@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from app.services.storage import storage_service
 from app.services.extractor import DocumentExtractor
 from app.providers.embeddings import get_embedding_provider
-from app.providers.llm import get_llm_provider, LocalExtractiveLLMProvider
+from app.providers.llm import get_llm_provider
 from app.utils import sanitize_error_message
 from app.models.schemas import (
     CollectionResponse,
@@ -55,7 +55,7 @@ class RagService:
 
     def create_collection(self, name: str, file_ids: list[str]) -> CollectionResponse:
         collection_id = str(uuid.uuid4())
-        
+
         # Verify files exist in storage and belong to 'rag' module
         valid_files = []
         for fid in file_ids:
@@ -94,14 +94,14 @@ class RagService:
         try:
             chunks_to_insert = []
             chunk_texts = []
-            
+
             for file_rec in valid_files:
                 file_path = self.storage.get_file_path(file_rec["id"])
                 if not file_path or not file_path.exists():
                     raise RuntimeError(f"File '{file_rec['original_name']}' is missing on disk.")
 
                 passages = DocumentExtractor.extract_from_path(file_path)
-                
+
                 # Chunk passages if they are too long (> 800 characters)
                 for passage in passages:
                     for sub in self._split_long_text(passage.text, max_chars=800):
@@ -281,63 +281,23 @@ class RagService:
 
         top_chunks = chunk_data[:4]
         llm_provider = get_llm_provider()
-        if isinstance(llm_provider, LocalExtractiveLLMProvider):
-            matches = llm_provider.extract(question, [row["text"] for _, row in top_chunks])
-            if not matches and embedding_provider.provider_name == "sentence_transformers" and best_sim >= 0.65:
-                matches = [(0, top_chunks[0][1]["text"])]
-            answer = " ".join(sentence for _, sentence in matches) or llm_provider.NO_EVIDENCE
-            return QuestionResponse(
-                answer=answer,
-                citations=[
-                    Citation(
-                        fileId=row["file_id"], name=row["original_name"], page=row["page_number"],
-                        section=row["section_title"], excerpt=sentence,
-                    )
-                    for index, sentence in matches
-                    for row in [top_chunks[index][1]]
-                ],
-                evidenceFound=bool(matches),
-                providerUsed=llm_provider.__class__.__name__,
-            )
-        
-        # Build citations
-        citations: list[Citation] = []
-        context_parts: list[str] = []
-        for sim, row in top_chunks:
-            excerpt = row["text"][:220].strip()
-            if len(row["text"]) > 220:
-                excerpt += "…"
-            citations.append(Citation(
-                fileId=row["file_id"],
-                name=row["original_name"],
-                page=row["page_number"],
-                section=row["section_title"],
-                excerpt=excerpt
-            ))
-            context_parts.append(f"[{row['original_name']} | Page {row['page_number'] or 'N/A'}]: {row['text']}")
-
-        context_str = "\n\n".join(context_parts)
-        prompt = f"Context:\n{context_str}\n\nQuestion: {question}"
-        system_instruction = (
-            "You are a strict institutional document assistant. Answer the question using ONLY the provided evidence. "
-            "Do not guess or assume. If the context does not state the answer, reply that evidence is insufficient."
-        )
-
-        answer = llm_provider.generate(prompt, system_instruction=system_instruction)
-
-        # Check if answer indicates lack of evidence
-        is_evidence_found = bool(answer) and (
-            "not contain sufficient evidence" not in answer.lower()
-            and "no direct statement was found" not in answer.lower()
-            and "no sufficient evidence" not in answer.lower()
-            and "insufficient evidence" not in answer.lower()
-        )
-
+        matches = llm_provider.extract(question, [row["text"] for _, row in top_chunks])
+        if not matches and embedding_provider.provider_name == "sentence_transformers" and best_sim >= 0.65:
+            matches = [(0, top_chunks[0][1]["text"])]
+        answer = " ".join(sentence for _, sentence in matches) or llm_provider.NO_EVIDENCE
         return QuestionResponse(
             answer=answer,
-            citations=citations if is_evidence_found else [],
-            evidenceFound=is_evidence_found,
-            providerUsed=llm_provider.__class__.__name__
+            citations=[
+                Citation(
+                    fileId=row["file_id"], name=row["original_name"], page=row["page_number"],
+                    section=row["section_title"], excerpt=sentence,
+                )
+                for index, sentence in matches
+                for row in [top_chunks[index][1]]
+            ],
+            evidenceFound=bool(matches),
+            providerUsed=llm_provider.__class__.__name__,
         )
+
 
 rag_service = RagService()

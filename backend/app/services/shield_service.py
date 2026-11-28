@@ -224,6 +224,8 @@ class ShieldService:
             raise HTTPException(status_code=404, detail="Original uploaded document is no longer available on disk.")
 
         raw_map: dict[str, dict] = scan_data.get("rawFindings", {})
+        if set(selected_finding_ids) - raw_map.keys():
+            raise HTTPException(status_code=400, detail="One or more selected findings do not belong to this scan.")
         selected_raw = [raw_map[fid] for fid in selected_finding_ids if fid in raw_map]
         clean_manual = [t.strip() for t in manual_terms if t and t.strip()]
 

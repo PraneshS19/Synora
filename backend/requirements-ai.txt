@@ -1,11 +1,12 @@
 # Optional AI model packages for local neural embeddings, IndicTrans2 NMT, and Whisper STT
+--no-binary=openai-whisper
 torch>=2.6.0
 transformers==4.57.6
 huggingface-hub>=0.24.0,<1.0
 sentencepiece>=0.2.0
 accelerate>=0.27.0
 einops>=0.7.0
-sentence-transformers>=3.0.0,<5.0.0
-openai-whisper>=20231117
+sentence-transformers==5.6.0
+openai-whisper==20250625
 cython>=3.0.0
 git+https://github.com/VarunGumma/IndicTransToolkit.git@3efb8418d0721b4ce267c2b3586899d313191357

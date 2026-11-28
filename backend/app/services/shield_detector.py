@@ -1,4 +1,5 @@
 import re
+import regex
 import threading
 from dataclasses import dataclass
 from typing import Optional
@@ -267,14 +268,14 @@ class HybridPIIDetector:
         if "PERSON_NAME" in enabled or "ADDRESS" in enabled:
             ner_engine, (ner_active, ner_provider) = get_local_ner_analyzer()
 
-        compiled_custom: list[tuple[str, re.Pattern[str], str]] = []
+        compiled_custom: list[tuple[str, regex.Pattern, str]] = []
         if "CUSTOM_PATTERN" in enabled and custom_patterns:
             for rule in custom_patterns:
                 try:
-                    pat = re.compile(rule.pattern)
+                    pat = regex.compile(rule.pattern)
                     risk = rule.riskLevel if rule.riskLevel in ("high", "medium", "low") else "medium"
                     compiled_custom.append((rule.name, pat, risk))
-                except re.error as exc:
+                except regex.error as exc:
                     raise ValueError(f"Invalid custom regex pattern '{rule.name}': {exc}") from exc
 
         for blk_idx, blk in enumerate(blocks):
@@ -571,7 +572,7 @@ class HybridPIIDetector:
 
             # 8. Custom patterns
             for rule_name, pat, risk in compiled_custom:
-                for m in pat.finditer(text):
+                for m in pat.finditer(text, timeout=0.1):
                     val = m.group(1) if m.lastindex else m.group(0)
                     s_off = m.start(1) if m.lastindex else m.start(0)
                     e_off = m.end(1) if m.lastindex else m.end(0)

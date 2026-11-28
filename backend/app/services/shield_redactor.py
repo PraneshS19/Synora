@@ -13,7 +13,7 @@ from docx.oxml.ns import qn
 from app.config import settings
 from app.models.schemas import ShieldVerificationReport
 from app.services.extractor import DocumentExtractor
-from app.services.shield_detector import CATEGORY_LABELS, mask_sensitive_value
+from app.services.shield_detector import mask_sensitive_value
 
 _OCR_LOCK = threading.Lock()
 _RAPID_OCR = None
@@ -586,6 +586,7 @@ def redact_and_verify_document(
                 embedded_files=True,
                 hidden_text=True,
             )
+            doc.set_metadata({"producer": f"PyMuPDF {pymupdf.version[0]} / MuPDF"})
 
             doc.save(str(out_pdf_path), garbage=4, deflate=True, clean=True)
 
@@ -649,14 +650,11 @@ def verify_redacted_file(
             metadata_cleared = False
             warnings.append("Some DOCX core properties metadata remained populated.")
         # Also inspect raw DOCX XML (tracked changes, hidden text, textboxes, rels)
-        try:
-            with zipfile.ZipFile(exported_path, "r") as zf:
-                for member in zf.namelist():
-                    if member.endswith(".xml") or member.endswith(".rels"):
-                        raw_xml = zf.read(member).decode("utf-8", errors="ignore")
-                        extracted_text += "\n" + re.sub(r"<[^>]+>", " ", raw_xml)
-        except Exception:
-            pass
+        with zipfile.ZipFile(exported_path, "r") as zf:
+            for member in zf.namelist():
+                if member.endswith(".xml") or member.endswith(".rels"):
+                    raw_xml = zf.read(member).decode("utf-8")
+                    extracted_text += "\n" + re.sub(r"<[^>]+>", " ", raw_xml)
     elif output_format == "pdf":
         import pymupdf
         with pymupdf.open(str(exported_path)) as doc:
@@ -667,20 +665,25 @@ def verify_redacted_file(
                     pages_txt.append(t)
                 if (not t) or page.get_images(full=True):
                     pix = page.get_pixmap(dpi=200)
-                    ocr_lines, _ = _run_local_ocr_on_pixmap(pix)
+                    ocr_lines, provider = _run_local_ocr_on_pixmap(pix)
+                    if provider == "none" or provider.endswith("_failed"):
+                        unmapped_count += 1
+                        warnings.append("An exported image layer could not be checked with OCR. Original-format export is blocked.")
                     if ocr_lines:
                         pages_txt.append("\n".join(lt for _, lt in ocr_lines))
             # Inspect decompressed PDF content streams directly for residual leaked text
             for xref in range(1, doc.xref_length()):
-                try:
+                if doc.xref_is_stream(xref):
                     stream_bytes = doc.xref_stream(xref)
                     if stream_bytes:
                         pages_txt.append(stream_bytes.decode("latin-1", errors="ignore"))
-                except Exception:
-                    pass
             extracted_text = "\n".join(pages_txt)
             meta = doc.metadata or {}
-            non_empty_meta = {k: v for k, v in meta.items() if v and k not in ("format", "encryption")}
+            non_empty_meta = {
+                key: value for key, value in meta.items()
+                if value and key not in ("format", "encryption")
+                and not (key == "producer" and value == f"PyMuPDF {pymupdf.version[0]} / MuPDF")
+            }
             if non_empty_meta:
                 metadata_cleared = False
                 warnings.append("Some PDF metadata fields remained populated.")

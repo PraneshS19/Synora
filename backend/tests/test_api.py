@@ -266,7 +266,7 @@ def test_indic_translate_configured_model_path(monkeypatch):
     assert re.search(r"[\u0B80-\u0BFF]", seg["translated"]), "Must contain genuine Tamil script"
     # Must be marked unreviewed (requiring human review, never automatically approved)
     assert seg["reviewFlag"] == "unreviewed"
-    assert seg["confidence"] > 0
+    assert seg["confidence"] is None  # No fabricated probability for neural output.
 
     # User can approve or edit the machine draft
     approve_res = client.put(

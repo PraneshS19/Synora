@@ -1,0 +1,3 @@
+# A clean Windows build produced a metadata-only Whisper wheel with 84.2.1.
+# 84.1.0 was verified to build the complete package and includes security fixes.
+setuptools==84.1.0

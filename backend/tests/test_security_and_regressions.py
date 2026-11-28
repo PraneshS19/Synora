@@ -8,6 +8,107 @@ from app.main import app
 client = TestClient(app, base_url="http://127.0.0.1:8000")
 
 
+def test_concurrent_translation_edits_preserve_every_segment(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "TRANSLATION_PROVIDER", "local")
+    created = client.post("/api/translate/jobs", json={
+        "sourceText": " ".join(f"This is paragraph number {index}." for index in range(12)),
+        "sourceLanguage": "English", "targetLanguage": "Tamil",
+    })
+    assert created.status_code == 200
+    job = created.json()
+    assert len(job["segments"]) == 12
+
+    def save(segment):
+        return client.put(f"/api/translate/jobs/{job['id']}/segments/{segment['id']}", json={
+            "translated": f"Edited {segment['id']}", "reviewFlag": "edited",
+        })
+
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        responses = list(workers.map(save, job["segments"]))
+    assert all(response.status_code == 200 for response in responses)
+    persisted = client.get(f"/api/translate/jobs/{job['id']}").json()
+    assert all(segment["translated"] == f"Edited {segment['id']}" for segment in persisted["segments"])
+
+
+def test_custom_pattern_processing_has_a_time_budget():
+    from app.models.schemas import CustomPatternRule
+    from app.services.shield_detector import HybridPIIDetector
+
+    with pytest.raises(TimeoutError):
+        HybridPIIDetector().detect(
+            [{"text": "a" * 20000 + "!", "location": "Paragraph 1"}],
+            categories=["CUSTOM_PATTERN"],
+            custom_patterns=[CustomPatternRule(name="budget", pattern="(a+)+$")],
+        )
+
+
+def test_storage_connection_closes_after_context_exit():
+    import sqlite3
+    from app.services.storage import storage_service
+
+    with storage_service._get_connection() as connection:
+        assert connection.execute("SELECT 1").fetchone()[0] == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connection.execute("SELECT 1")
+
+
+def test_pdf_verification_fails_when_image_ocr_is_unavailable(tmp_path, monkeypatch):
+    import pymupdf
+    from PIL import Image
+    from app.services.shield_redactor import verify_redacted_file
+
+    image = io.BytesIO()
+    Image.new("RGB", (100, 100), "white").save(image, format="PNG")
+    output = tmp_path / "image.pdf"
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_image(pymupdf.Rect(20, 20, 120, 120), stream=image.getvalue())
+        document.save(output)
+    monkeypatch.setattr("app.services.shield_redactor._run_local_ocr_on_pixmap", lambda _: ([], "rapidocr_failed"))
+    result = verify_redacted_file(output, [], 0, 0, 0, "pdf", [])
+    assert result.passed is False
+    assert result.unmappedCount == 1
+
+
+def test_deleted_rag_collection_cannot_be_queried_or_reopened():
+    uploaded = client.post("/api/uploads", data={"module": "rag"}, files={"files": ("policy.txt", b"The filing deadline is December 4, 2026.")})
+    assert uploaded.status_code == 200
+    created = client.post("/api/rag/collections", json={"name": "Deletion fixture", "fileIds": [uploaded.json()["files"][0]["id"]]})
+    assert created.status_code == 200
+    collection_id = created.json()["id"]
+    assert any(collection["id"] == collection_id for collection in client.get("/api/rag/collections").json())
+    endpoint = f"/api/rag/collections/{collection_id}"
+    assert client.delete(endpoint).status_code == 200
+    assert client.get(endpoint).status_code == 404
+    assert client.post(f"{endpoint}/questions", json={"question": "What is the filing deadline?"}).status_code == 404
+    assert client.delete(endpoint).status_code == 404
+
+
+def test_shield_download_lifecycle_and_unknown_findings():
+    uploaded = client.post("/api/uploads", data={"module": "shield"}, files={"files": ("memo.txt", b"Email: fixture@example.org")})
+    assert uploaded.status_code == 200
+    scan = client.post("/api/shield/scan", json={"fileId": uploaded.json()["files"][0]["id"]})
+    assert scan.status_code == 200
+    endpoint = f"/api/shield/jobs/{scan.json()['id']}"
+    assert client.get(f"{endpoint}/verification").status_code == 400
+    assert client.get(f"{endpoint}/download?kind=sanitized_txt").status_code == 404
+    assert client.get(f"{endpoint}/download").status_code == 400
+    assert client.post(f"{endpoint}/redact", json={"selectedFindingIds": ["unknown"]}).status_code == 400
+    selected = [finding["id"] for finding in scan.json()["findings"]]
+    redacted = client.post(f"{endpoint}/redact", json={"selectedFindingIds": selected})
+    assert redacted.status_code == 200
+    assert redacted.json()["verification"]["passed"] is True
+    output = client.get(f"{endpoint}/download")
+    assert output.status_code == 200
+    assert b"fixture@example.org" not in output.content
+    assert client.delete(endpoint).status_code == 200
+    assert client.get(f"{endpoint}/download").status_code == 404
+    assert client.delete(endpoint).status_code == 404
+
+
 def test_whisper_missing_weights_do_not_trigger_download(tmp_path, monkeypatch):
     import sys
     from types import SimpleNamespace

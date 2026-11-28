@@ -74,7 +74,7 @@ class TranslationSegment(BaseModel):
     source: str
     translated: str
     reviewFlag: str = "unreviewed" # "unreviewed" | "approved" | "edited" | "no_model"
-    confidence: float = 1.0
+    confidence: Optional[float] = None
     blockType: Optional[str] = None
     blockLevel: Optional[int] = None
     styleName: Optional[str] = None

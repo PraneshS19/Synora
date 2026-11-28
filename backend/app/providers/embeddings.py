@@ -74,6 +74,8 @@ class SentenceTransformersEmbeddingProvider(EmbeddingProvider):
             ) from exc
 
         target_model = model_name or settings.SENTENCE_TRANSFORMER_MODEL
+        if target_model != "BAAI/bge-small-en-v1.5":
+            raise ValueError("Semantic embeddings require the supported pinned BGE-small checkpoint.")
         device = "cpu"
         try:
             import torch
@@ -83,7 +85,11 @@ class SentenceTransformersEmbeddingProvider(EmbeddingProvider):
             device = "cpu"
 
         try:
-            self._model = SentenceTransformer(target_model, device=device, local_files_only=True)
+            self._model = SentenceTransformer(
+                target_model, device=device, local_files_only=True, trust_remote_code=False,
+                revision="5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+                model_kwargs={"attn_implementation": "eager"},
+            )
         except Exception as exc:
             raise RuntimeError(
                 f"Local weights for '{target_model}' were not found in the HuggingFace cache. "
@@ -121,8 +127,6 @@ def get_embedding_provider() -> EmbeddingProvider:
             if key not in _EMBEDDER_CACHE:
                 _EMBEDDER_CACHE[key] = SentenceTransformersEmbeddingProvider(settings.SENTENCE_TRANSFORMER_MODEL)
             return _EMBEDDER_CACHE[key]
-    elif provider_name == "openai":
-        raise NotImplementedError("OpenAI embedding provider configured but requires active OPENAI_API_KEY.")
     else:
         raise ValueError(
             f"Unknown EMBEDDING_PROVIDER: '{provider_name}'. Supported: 'local', 'sentence_transformers'."

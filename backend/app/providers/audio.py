@@ -81,14 +81,14 @@ class WhisperAudioProvider(AudioTranscriptionProvider):
                     return
                 checkpoint = _checkpoint_path(self.model_size, whisper)
                 if not checkpoint.is_file():
-                    raise RuntimeError("Whisper weights are unavailable locally. Run setup with model downloads.")
+                    raise RuntimeError("Whisper weights are unavailable locally. Prepare the model as described in README.")
                 expected_hash = whisper._MODELS[self.model_size].split("/")[-2]
                 digest = hashlib.sha256()
                 with checkpoint.open("rb") as handle:
                     for block in iter(lambda: handle.read(1024 * 1024), b""):
                         digest.update(block)
                 if digest.hexdigest() != expected_hash:
-                    raise RuntimeError("Whisper checkpoint verification failed. Run setup with model downloads.")
+                    raise RuntimeError("Whisper checkpoint verification failed. Download the official model again as described in README.")
                 try:
                     self._model = whisper.load_model(str(checkpoint), device=resolved_device)
                     _WHISPER_MODEL_CACHE[cache_key] = self._model

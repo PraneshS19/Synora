@@ -2,13 +2,10 @@
 
 ## 1. Repository License Status Notice
 
-This repository currently does **not** include an upstream repository-wide `LICENSE` file and declares `"private": true` in [`package.json`](package.json). No open-source project license has been unilaterally assigned to SYNORA source code without maintainer authorization.
+The repository owner authorized GNU AGPL-3.0 licensing for SYNORA. The complete license is in [LICENSE](LICENSE). Existing third-party components retain their respective licenses and attribution.
 
 **Important Distribution Constraint (`PyMuPDF` / `AGPL-3.0`):**
-SYNORA declares `pymupdf>=1.24.0`. PyPI and the clean Windows install confirmed version `2.2`. The project uses [PyMuPDF](https://github.com/pymupdf/PyMuPDF) under the terms made available by [Artifex](https://pymupdf.io/licensing), which offers GNU AGPL-3.0 and commercial licensing paths. Before public distribution the repository owner must confirm which path applies, including source and notice obligations:
-1. Adopt **AGPL-3.0** compatible licensing and fulfill all AGPL-3.0 source-disclosure and notice requirements,
-2. Obtain a commercial Artifex `PyMuPDF` license, or
-3. Replace `pymupdf` with a permissively licensed PDF rendering/redaction engine prior to public distribution.
+SYNORA uses the AGPL-3.0 distribution path for [PyMuPDF](https://github.com/pymupdf/PyMuPDF). Distributions must include the applicable licenses, notices, and corresponding source. Modified network deployments must provide the source access required by AGPL section 13. PyMuPDF and MuPDF are maintained by Artifex Software. [Artifex licensing](https://pymupdf.io/licensing)
 
 ---
 
@@ -19,7 +16,7 @@ Verified against installed package metadata in `backend/.venv`:
 | Package | Verified Version | Declared License | Role in SYNORA |
 | :--- | :--- | :--- | :--- |
 | `fastapi` | `0.165.0` | MIT | Local REST API server framework |
-| `uvicorn` | `0.54.0` | BSD-3-Clause | ASGI server runner |
+| `uvicorn` | `0.55.0` | BSD-3-Clause | ASGI server runner |
 | `pydantic` | `2.14.4` | MIT | Schema validation |
 | `pypdf` | `7.2.0` | BSD-3-Clause | PDF text parsing & encryption detection |
 | `cryptography` | `50.0.2` | Apache-2.0 OR BSD-3-Clause | AES-encrypted PDF handling via `pypdf` |
@@ -34,11 +31,11 @@ Verified against installed package metadata in `backend/.venv`:
 | `en_core_web_sm` | `3.8.0` | MIT | English spaCy statistical NER model |
 | `scikit-learn` | `1.9.1` | BSD-3-Clause | Local 256-dim `HashingVectorizer` in RAG |
 | `numpy` | `2.4.6` | BSD-3-Clause / multi-permissive | Vector math |
-| `httpx` | `0.29.0` | BSD-3-Clause | Optional local Ollama / external HTTP client |
+| `httpx` | `0.29.0` | BSD-3-Clause | HTTP transport for API regression tests |
 | `torch` *(optional AI)* | `2.15.0` | BSD-3-Clause / Apache-2.0 / multi-permissive | Tensor runtime for IndicTrans2, BGE, Whisper |
 | `transformers` *(optional AI)* | `4.57.6` | Apache-2.0 | Seq2Seq model loading for IndicTrans2 |
 | `huggingface-hub` *(optional AI)* | `0.36.2` | Apache-2.0 | Explicit local cache snapshots |
-| `sentence-transformers` *(optional AI)* | `4.1.0` | Apache-2.0 | Optional semantic embedding loader |
+| `sentence-transformers` *(optional AI)* | `5.6.0` | Apache-2.0 | Optional semantic embedding loader |
 | `openai-whisper` *(optional AI)* | `20250625` | MIT | Local offline speech-to-text |
 | `indictranstoolkit` *(optional AI)* | `1.1.1` | MIT | Script pre/post-processing for IndicTrans2 |
 

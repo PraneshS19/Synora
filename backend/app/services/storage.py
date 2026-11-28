@@ -1,11 +1,11 @@
 import io
-import os
 import uuid
 import sqlite3
-import datetime
 import shutil
 import subprocess
 import zipfile
+from contextlib import contextmanager
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Optional
 from fastapi import HTTPException, UploadFile
@@ -32,10 +32,15 @@ class StorageService:
         self.upload_dir = settings.UPLOAD_DIR
         self._init_db()
 
-    def _get_connection(self) -> sqlite3.Connection:
+    @contextmanager
+    def _get_connection(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self):
         with self._get_connection() as conn:
@@ -244,8 +249,8 @@ class StorageService:
                 raise HTTPException(status_code=400, detail=f"Audio file '{filename}' took too long to validate.")
             except HTTPException:
                 raise
-            except Exception:
-                pass
+            except OSError as exc:
+                raise HTTPException(status_code=400, detail="Audio validation could not execute FFmpeg.") from exc
 
     def _validate_docx_archive(self, filename: str, content: bytes):
         """Guard against corrupt DOCX archives and ZIP/decompression bombs."""
@@ -369,8 +374,8 @@ class StorageService:
         if file_path.exists():
             try:
                 file_path.unlink()
-            except OSError:
-                pass
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail="Uploaded file could not be deleted.") from exc
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM uploaded_files WHERE id = ?", (file_id,))

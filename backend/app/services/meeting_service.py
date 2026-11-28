@@ -10,7 +10,7 @@ from app.services.storage import storage_service
 from app.services.extractor import DocumentExtractor, DocumentPassage
 from app.services.meeting_docx_builder import build_meeting_docx
 from app.providers.audio import get_audio_provider
-from app.providers.llm import get_llm_provider, LocalExtractiveLLMProvider
+from app.providers.llm import get_llm_provider
 from app.models.schemas import (
     MeetingJobResponse,
     MeetingDraft,
@@ -194,31 +194,7 @@ class MeetingService:
             )
 
     def _generate_draft(self, transcript: str, user_title: Optional[str]) -> MeetingDraft:
-        llm = get_llm_provider()
-        
-        # If external LLM is configured (e.g. OpenAI)
-        if not isinstance(llm, LocalExtractiveLLMProvider):
-            system_instruction = (
-                "You are an institutional meeting minute generator. "
-                "Analyze the meeting transcript and generate a structured JSON draft with: "
-                "title (string), summary (string), discussions (array of {topic, points: [], timestamp}), "
-                "decisions (array of {decision, status: 'agreed'|'pending', evidence: string}), "
-                "actionItems (array of {task, owner: string|null, dueDate: string|null, uncertain: boolean}), "
-                "uncertainties (array of strings). "
-                "CRITICAL: Do NOT invent action owners or deadlines. If not explicitly stated, owner or dueDate MUST be null and uncertain=true. "
-                "Return ONLY valid JSON matching this structure without markdown formatting."
-            )
-            prompt = f"Transcript:\n{transcript[:12000]}\n\nGenerate structured minutes JSON:"
-            try:
-                res = llm.generate(prompt, system_instruction=system_instruction)
-                # Parse JSON
-                cleaned = re.sub(r"^```json\s*", "", res.strip(), flags=re.MULTILINE)
-                cleaned = re.sub(r"```$", "", cleaned.strip(), flags=re.MULTILINE)
-                data = json.loads(cleaned)
-                return MeetingDraft(**data)
-            except Exception:
-                # Fallback to deterministic extractive drafting
-                pass
+        get_llm_provider()
 
         # ── Deterministic Extractive Draft Engine ──────────────────────────
         title = user_title or "Meeting Record · Draft"

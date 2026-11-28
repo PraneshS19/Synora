@@ -99,12 +99,13 @@ class IndicTrans2Provider(TranslationProvider):
             try:
                 tokenizer = AutoTokenizer.from_pretrained(model_repo, **options)
                 model = AutoModelForSeq2SeqLM.from_pretrained(
-                    model_repo, dtype=torch.float16 if device == "cuda" else torch.float32, **options,
+                    model_repo, dtype=torch.float16 if device == "cuda" else torch.float32,
+                    attn_implementation="eager", **options,
                 )
             except OSError as exc:
                 raise RuntimeError(
                     f"The pinned IndicTrans2 checkpoint '{model_repo}' is unavailable locally. "
-                    "Run setup with model downloads or select TRANSLATION_PROVIDER=local."
+                    "Prepare the pinned models as described in README or select TRANSLATION_PROVIDER=local."
                 ) from exc
             model = model.to(device)
             model.eval()

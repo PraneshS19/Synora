@@ -164,7 +164,7 @@ export type TranslationSegment = {
   source: string
   translated: string
   reviewFlag: 'unreviewed' | 'approved' | 'edited' | 'no_model'
-  confidence: number
+  confidence: number | null
   blockType?: string
   blockLevel?: number
   styleName?: string

@@ -116,7 +116,6 @@ def health_check():
             "sentenceTransformers": _has_pkg("sentence_transformers"),
             "ffmpeg": bool(shutil.which("ffmpeg")),
             "whisper": _has_pkg("whisper") and bool(shutil.which("ffmpeg")),
-            "ollamaVerifiedLive": False,
         },
     )
 

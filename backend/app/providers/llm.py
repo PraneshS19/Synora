@@ -80,64 +80,7 @@ class LocalExtractiveLLMProvider(LLMProvider):
         return [(passage_index, sent) for _, passage_index, sent in chosen]
 
 
-class OpenAILLMProvider(LLMProvider):
-    def __init__(self, api_key: str, base_url: str = "https://api.openai.com/v1", model_name: str = "gpt-4o-mini"):
-        if not api_key:
-            raise ValueError("OPENAI_API_KEY is not set.")
-        import httpx
-        self.client = httpx.Client(base_url=base_url, headers={"Authorization": f"Bearer {api_key}"}, timeout=60.0)
-        self.model_name = model_name
-
-    def generate(self, prompt: str, system_instruction: str = "") -> str:
-        messages = []
-        if system_instruction:
-            messages.append({"role": "system", "content": system_instruction})
-        messages.append({"role": "user", "content": prompt})
-
-        res = self.client.post("/chat/completions", json={
-            "model": self.model_name,
-            "messages": messages,
-            "temperature": 0.1
-        })
-        res.raise_for_status()
-        data = res.json()
-        return data["choices"][0]["message"]["content"].strip()
-
-
-class OllamaLLMProvider(LLMProvider):
-    """Local Ollama OpenAI-compatible/native chat provider."""
-    def __init__(self, base_url: str = "http://localhost:11434", model_name: str = "llama3.2"):
-        import httpx
-        self.client = httpx.Client(base_url=base_url.rstrip("/"), timeout=120.0)
-        self.model_name = model_name
-
-    def generate(self, prompt: str, system_instruction: str = "") -> str:
-        messages = []
-        if system_instruction:
-            messages.append({"role": "system", "content": system_instruction})
-        messages.append({"role": "user", "content": prompt})
-        res = self.client.post("/api/chat", json={
-            "model": self.model_name,
-            "messages": messages,
-            "stream": False,
-            "options": {"temperature": 0.1},
-        })
-        res.raise_for_status()
-        data = res.json()
-        return data.get("message", {}).get("content", "").strip()
-
-
 def get_llm_provider() -> LLMProvider:
-    provider_name = settings.LLM_PROVIDER.lower()
-    if provider_name == "local":
-        return LocalExtractiveLLMProvider()
-    elif provider_name == "ollama":
-        return OllamaLLMProvider(settings.OLLAMA_BASE_URL, settings.OLLAMA_MODEL)
-    elif provider_name == "openai":
-        if not settings.OPENAI_API_KEY:
-            raise RuntimeError(
-                "OpenAI LLM provider requested, but OPENAI_API_KEY is not configured in .env."
-            )
-        return OpenAILLMProvider(settings.OPENAI_API_KEY, settings.OPENAI_BASE_URL, settings.OPENAI_MODEL)
-    else:
-        raise ValueError(f"Unknown LLM_PROVIDER: '{provider_name}'. Supported: 'local', 'ollama', 'openai'.")
+    if settings.LLM_PROVIDER != "local":
+        raise ValueError(f"Unknown LLM_PROVIDER: '{settings.LLM_PROVIDER}'. Supported: 'local'.")
+    return LocalExtractiveLLMProvider()
