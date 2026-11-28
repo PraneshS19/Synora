@@ -92,7 +92,10 @@ class SentenceTransformersEmbeddingProvider(EmbeddingProvider):
 
         self.provider_name = "sentence_transformers"
         self.model_name = target_model
-        self.dimension = int(self._model.get_sentence_embedding_dimension() or 384)
+        dim_fn = getattr(self._model, "get_embedding_dimension", None) or getattr(
+            self._model, "get_sentence_embedding_dimension", None
+        )
+        self.dimension = int((dim_fn() if dim_fn else None) or 384)
 
     def embed_query(self, text: str) -> list[float]:
         vec = self._model.encode([text], normalize_embeddings=True)[0]

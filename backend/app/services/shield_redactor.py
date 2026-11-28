@@ -117,7 +117,9 @@ def extract_shield_blocks(file_path: Path) -> dict:
                 if "<w:ins " in doc_xml or "<w:del " in doc_xml:
                     unsupported.append("Tracked changes (<w:ins>/<w:del>) detected; accept or reject revisions for reliable redaction.")
                 if "<w:txbxContent" in doc_xml:
-                    unsupported.append("Floating text boxes (<w:txbxContent>) detected; use the sanitized TXT fallback if sensitive data resides in text boxes.")
+                    unsupported.append("Floating text boxes (<w:txbxContent>) detected; verify or use sanitized TXT if sensitive data resides in text boxes.")
+                if "<w:vanish" in doc_xml:
+                    unsupported.append("Hidden text formatting (<w:vanish/>) detected; hidden XML runs may require sanitized TXT export.")
                 if "oleObject" in doc_xml or any(n.startswith("word/embeddings/") for n in names):
                     unsupported.append("Embedded objects detected; binary embeddings cannot be partially redacted in DOCX.")
         except Exception:
@@ -186,6 +188,9 @@ def extract_shield_blocks(file_path: Path) -> dict:
 
             for page_idx, page in enumerate(doc, start=1):
                 txt = (page.get_text("text") or "").strip()
+                if page.rotation:
+                    unsupported.append(f"Page {page_idx} has {page.rotation}° rotation; bounding-box redactions mapped in rotated coordinates.")
+                page_images = page.get_images(full=True)
                 if txt:
                     blocks.append({
                         "text": txt,
@@ -193,6 +198,24 @@ def extract_shield_blocks(file_path: Path) -> dict:
                         "page": page_idx,
                         "kind": "pdf_text",
                     })
+                    if page_images:
+                        unsupported.append(
+                            f"Page {page_idx} contains {len(page_images)} embedded image(s) alongside text; running OCR check on embedded image layer."
+                        )
+                        pix = page.get_pixmap(dpi=200)
+                        ocr_lines, prov = _run_local_ocr_on_pixmap(pix)
+                        if ocr_lines:
+                            ocr_used = True
+                            ocr_provider = prov
+                            # Only append OCR lines that introduce tokens absent from extracted text
+                            novel_lines = [lt for _, lt in ocr_lines if lt.strip() and lt.strip() not in txt]
+                            if novel_lines:
+                                blocks.append({
+                                    "text": "\n".join(novel_lines),
+                                    "location": f"Page {page_idx} (Embedded Image OCR)",
+                                    "page": page_idx,
+                                    "kind": "pdf_ocr",
+                                })
                 else:
                     # Scanned page: attempt local OCR
                     pix = page.get_pixmap(dpi=200)
@@ -424,12 +447,21 @@ def redact_and_verify_document(
                     warnings.append("Removed word/comments.xml from exported DOCX.")
                     continue
                 data = zin.read(item.filename)
-                if item.filename == "word/document.xml":
+                if item.filename.endswith(".rels"):
+                    rels_str = data.decode("utf-8", errors="ignore")
+                    for raw, marker in raw_targets:
+                        if raw in rels_str:
+                            rels_str = rels_str.replace(raw, marker)
+                            redacted_count += 1
+                    data = rels_str.encode("utf-8")
+                elif item.filename == "word/document.xml":
                     xml_str = data.decode("utf-8", errors="ignore")
                     if "<w:ins " in xml_str or "<w:del " in xml_str:
                         warnings.append("Document contains tracked changes; verify revision history is clean or use sanitized TXT.")
                     if "<w:txbxContent" in xml_str:
                         warnings.append("Document contains floating text boxes; verify text box content or use sanitized TXT.")
+                    if "<w:vanish" in xml_str:
+                        warnings.append("Document contains hidden text runs (<w:vanish/>); verify raw XML or use sanitized TXT.")
                 zout.writestr(item, data)
 
         report = verify_redacted_file(
@@ -461,12 +493,29 @@ def redact_and_verify_document(
                     for raw, marker in raw_targets:
                         rects = page.search_for(raw)
                         if not rects and len(raw.split()) > 1:
-                            # Fallback for soft-wrapped multi-word values
                             norm_raw = re.sub(r"\s+", " ", raw)
                             rects = page.search_for(norm_raw)
                         for r in rects:
                             page_rects.append((r, marker))
                             mapped_terms.add(raw)
+                    if page.get_images(full=True):
+                        pix = page.get_pixmap(dpi=200)
+                        ocr_lines, _ = _run_local_ocr_on_pixmap(pix)
+                        scale_x = page.rect.width / pix.width
+                        scale_y = page.rect.height / pix.height
+                        for bbox, line_txt in ocr_lines:
+                            for raw, marker in raw_targets:
+                                if raw in line_txt:
+                                    xs = [pt[0] for pt in bbox]
+                                    ys = [pt[1] for pt in bbox]
+                                    rect = pymupdf.Rect(
+                                        min(xs) * scale_x,
+                                        min(ys) * scale_y,
+                                        max(xs) * scale_x,
+                                        max(ys) * scale_y,
+                                    )
+                                    page_rects.append((rect, marker))
+                                    mapped_terms.add(raw)
                 else:
                     # Scanned page OCR bounding-box redaction
                     pix = page.get_pixmap(dpi=200)
@@ -525,7 +574,7 @@ def redact_and_verify_document(
             except Exception:
                 pass
 
-            doc.save(str(out_pdf_path), garbage=4, deflate=True)
+            doc.save(str(out_pdf_path), garbage=4, deflate=True, clean=True)
 
         for val in selected_values:
             if val not in mapped_terms:
@@ -586,6 +635,15 @@ def verify_redacted_file(
         if any([cp.author, cp.last_modified_by, cp.comments, cp.keywords]):
             metadata_cleared = False
             warnings.append("Some DOCX core properties metadata remained populated.")
+        # Also inspect raw DOCX XML (tracked changes, hidden text, textboxes, rels)
+        try:
+            with zipfile.ZipFile(exported_path, "r") as zf:
+                for member in zf.namelist():
+                    if member.endswith(".xml") or member.endswith(".rels"):
+                        raw_xml = zf.read(member).decode("utf-8", errors="ignore")
+                        extracted_text += "\n" + re.sub(r"<[^>]+>", " ", raw_xml)
+        except Exception:
+            pass
     elif output_format == "pdf":
         import pymupdf
         with pymupdf.open(str(exported_path)) as doc:
@@ -594,11 +652,19 @@ def verify_redacted_file(
                 t = (page.get_text("text") or "").strip()
                 if t:
                     pages_txt.append(t)
-                else:
+                if (not t) or page.get_images(full=True):
                     pix = page.get_pixmap(dpi=200)
                     ocr_lines, _ = _run_local_ocr_on_pixmap(pix)
                     if ocr_lines:
                         pages_txt.append("\n".join(lt for _, lt in ocr_lines))
+            # Inspect decompressed PDF content streams directly for residual leaked text
+            for xref in range(1, doc.xref_length()):
+                try:
+                    stream_bytes = doc.xref_stream(xref)
+                    if stream_bytes:
+                        pages_txt.append(stream_bytes.decode("latin-1", errors="ignore"))
+                except Exception:
+                    pass
             extracted_text = "\n".join(pages_txt)
             meta = doc.metadata or {}
             non_empty_meta = {k: v for k, v in meta.items() if v and k not in ("format", "encryption")}

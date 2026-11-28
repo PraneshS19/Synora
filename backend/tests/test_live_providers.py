@@ -46,6 +46,7 @@ def test_live_indictrans2_smoke_test():
     from transformers import AutoTokenizer
     candidates = [
         settings.INDICTRANS2_EN_INDIC_MODEL,
+        "prajdabre/rotary-indictrans2-en-indic-dist-200M",
         "naklitechie/indictrans2-en-indic-dist-200M",
         "ai4bharat/indictrans2-en-indic-dist-200M",
     ]

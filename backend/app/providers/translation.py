@@ -55,6 +55,7 @@ class IndicTrans2Provider(TranslationProvider):
         self._tokenizer, self._model, self._device, self._ip = self._load_bundle(
             self.model_name,
             fallback_candidates=(
+                "prajdabre/rotary-indictrans2-en-indic-dist-200M",
                 "naklitechie/indictrans2-en-indic-dist-200M",
                 "ai4bharat/indictrans2-en-indic-dist-200M",
             ),
@@ -188,7 +189,7 @@ class IndicTrans2Provider(TranslationProvider):
             with torch.no_grad():
                 generated = model.generate(
                     **inputs,
-                    use_cache=True,
+                    use_cache=False,
                     min_length=0,
                     max_length=256,
                     num_beams=5,
@@ -228,7 +229,10 @@ class IndicTrans2Provider(TranslationProvider):
         if src_code != "eng_Latn" and tgt_code == "eng_Latn":
             indic_en_bundle = self._load_bundle(
                 settings.INDICTRANS2_INDIC_EN_MODEL,
-                fallback_candidates=("ai4bharat/indictrans2-indic-en-dist-200M",),
+                fallback_candidates=(
+                    "prajdabre/rotary-indictrans2-indic-en-dist-200M",
+                    "ai4bharat/indictrans2-indic-en-dist-200M",
+                ),
             )
             return self._run_batch(segments, src_code, tgt_code, indic_en_bundle)
 
@@ -236,7 +240,10 @@ class IndicTrans2Provider(TranslationProvider):
             # Pivot via English when translating between two Indic languages
             indic_en_bundle = self._load_bundle(
                 settings.INDICTRANS2_INDIC_EN_MODEL,
-                fallback_candidates=("ai4bharat/indictrans2-indic-en-dist-200M",),
+                fallback_candidates=(
+                    "prajdabre/rotary-indictrans2-indic-en-dist-200M",
+                    "ai4bharat/indictrans2-indic-en-dist-200M",
+                ),
             )
             en_segments = self._run_batch(segments, src_code, "eng_Latn", indic_en_bundle)
             en_indic_bundle = (self._tokenizer, self._model, self._device, self._ip)

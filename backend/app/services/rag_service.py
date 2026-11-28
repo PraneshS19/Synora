@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from app.services.storage import storage_service
 from app.services.extractor import DocumentExtractor
 from app.providers.embeddings import get_embedding_provider
-from app.providers.llm import get_llm_provider
+from app.providers.llm import get_llm_provider, LocalExtractiveLLMProvider
 from app.utils import sanitize_error_message
 from app.models.schemas import (
     CollectionResponse,
@@ -261,9 +261,10 @@ class RagService:
 
         chunk_data.sort(key=lambda x: x[0], reverse=True)
 
-        # Evidence threshold: if top similarity is virtually zero or no match
+        # Evidence threshold: reject clearly unrelated queries
         best_sim = chunk_data[0][0]
-        if best_sim < 0.08:
+        sim_threshold = 0.62 if embedding_provider.provider_name == "sentence_transformers" else 0.08
+        if best_sim < sim_threshold:
             return QuestionResponse(
                 answer="No sufficient evidence was found in the private collection to answer this question.",
                 citations=[],
@@ -306,6 +307,17 @@ class RagService:
             and "no sufficient evidence" not in answer.lower()
             and "insufficient evidence" not in answer.lower()
         )
+
+        # When semantic embeddings retrieved a strong match (>=0.65) using synonyms rather than exact keywords,
+        # surface the top grounded passage directly rather than discarding semantic retrieval.
+        if (
+            not is_evidence_found
+            and embedding_provider.provider_name == "sentence_transformers"
+            and best_sim >= 0.65
+            and isinstance(llm_provider, LocalExtractiveLLMProvider)
+        ):
+            answer = top_chunks[0][1]["text"]
+            is_evidence_found = True
 
         return QuestionResponse(
             answer=answer,

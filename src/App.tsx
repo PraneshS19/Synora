@@ -2166,7 +2166,7 @@ function ShieldWorkspace() {
                 )}
 
                 <div style={{ marginTop: '14px', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                  {job.redactedAvailable && (
+                  {job.redactedAvailable && (job.verification.passed || job.verification.outputFormat === 'txt') && (
                     <button
                       type="button"
                       className="button secondary"
@@ -2181,7 +2181,7 @@ function ShieldWorkspace() {
                   {job.sanitizedTxtAvailable && (
                     <button
                       type="button"
-                      className="button secondary"
+                      className={`button ${job.verification.passed ? 'secondary' : 'primary'}`}
                       disabled={downloadingKind !== null}
                       onClick={() => handleDownload('sanitized_txt')}
                     >

@@ -248,6 +248,9 @@ class HybridPIIDetector:
     _NAME_CTX_RE = re.compile(
         r"(?:(?:Applicant|Student|Candidate|Employee|Customer|Beneficiary|Patient|Name|Signed\s+by)\s*[:\-]\s*|(?:Shri|Smt\.|Kumari|Dr\.|Prof\.|Mr\.|Mrs\.|Ms\.)\s+)([A-Z][a-z]{1,25}(?:\s+[A-Z]\.?|\s+[A-Z][a-z]{1,25}){0,3})"
     )
+    _INDIC_NAME_CTX_RE = re.compile(
+        r"(?:नाम|आवेदक|छात्र|कर्मचारी|पता|பெயர்|விண்ணப்பதாரர்|மாணவர்|முகவரி)\s*[:\-]\s*([^\n,;]{2,80})"
+    )
 
     def detect(
         self,
@@ -545,6 +548,25 @@ class HybridPIIDetector:
                             detection_method="pattern+context",
                             validation_status="contextual",
                             risk_level="medium",
+                        ))
+                for m in self._INDIC_NAME_CTX_RE.finditer(text):
+                    val = m.group(1).strip()
+                    label_prefix = text[m.start(0) : m.start(1)]
+                    is_addr = ("पता" in label_prefix) or ("முகவரி" in label_prefix)
+                    target_cat = "ADDRESS" if is_addr else "PERSON_NAME"
+                    if target_cat in enabled and len(val) >= 2:
+                        candidates.append(RawDetection(
+                            category=target_cat,
+                            raw_value=val,
+                            block_index=blk_idx,
+                            start_offset=m.start(1),
+                            end_offset=m.end(1),
+                            location=location,
+                            page=page,
+                            detection_method="pattern+context",
+                            validation_status="contextual",
+                            risk_level="medium",
+                            note="Detected via Unicode Hindi/Tamil context label.",
                         ))
 
             # 8. Custom patterns

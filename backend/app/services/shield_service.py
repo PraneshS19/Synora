@@ -245,10 +245,13 @@ class ShieldService:
                 detail="Select at least one detected finding or specify a manual term to redact.",
             )
 
-        # Update selected flags in publicFindings
+        # Update selected flags in publicFindings and report deselected items explicitly
         selected_set = set(selected_finding_ids)
+        deselected_count = 0
         for pf in scan_data.get("publicFindings", []):
             pf["selected"] = pf["id"] in selected_set
+            if not pf["selected"]:
+                deselected_count += 1
 
         try:
             redacted_path, sanitized_txt_path, verification = redact_and_verify_document(
@@ -260,6 +263,10 @@ class ShieldService:
                 redacted_dir=settings.REDACTED_DIR,
                 job_id=job_id,
             )
+            if deselected_count > 0:
+                verification.warnings.append(
+                    f"{deselected_count} detected finding(s) were not selected for redaction (e.g. deselected or invalid checksum) and remain unredacted."
+                )
         except Exception as exc:
             err = sanitize_error_message(str(exc))
             raise HTTPException(status_code=400, detail=f"Redaction failed: {err}")
@@ -326,13 +333,18 @@ class ShieldService:
             fname = safe_download_filename(f"{stem}-sanitized.txt", "sanitized.txt")
             return txt_path.read_bytes(), "text/plain; charset=utf-8", fname
 
-        # Default: redacted document in original format (or txt if original was txt or format=txt)
+        # Default: redacted document in original format (reject unsafe original export if verification failed)
         red_path = Path(row["redacted_path"]) if row["redacted_path"] else None
         if not red_path or not red_path.exists():
             raise HTTPException(status_code=400, detail="Redaction has not been applied yet.")
-        if job and job.verification and not job.verification.passed and kind != "force_redacted":
-            # Still allow download of redacted file when user explicitly requests, or let UI show verification warning
-            pass
+        if job and job.verification and not job.verification.passed and red_path.suffix.lower() != ".txt":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Original-format redaction could not verify complete removal of all selected values. "
+                    "Download the clearly labelled sanitized plain-text export (kind=sanitized_txt) instead."
+                ),
+            )
 
         out_ext = red_path.suffix.lower()
         if out_ext == ".pdf":
