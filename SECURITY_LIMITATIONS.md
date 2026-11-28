@@ -39,12 +39,14 @@
    - Automated verification is **not** an absolute guarantee against every form of sensitive information (e.g., handwritten notes, low-contrast scans missed by OCR, complex vector drawings, or unextracted binary OLE objects).
 2. **DOCX Complex Structures**:
    - Redaction processes body paragraphs, multi-run formatted spans, hyperlinks, tables, and headers/footers, and strips core metadata and `word/comments.xml`.
-   - If tracked changes (`<w:ins>`/`<w:del>`), floating text boxes (`<w:txbxContent>`), or embedded binary OLE objects are present, IndicShield warns explicitly and provides a clearly labelled sanitized plain-text (`.txt`) export.
+   - If tracked changes (`<w:ins>`/`<w:del>`), floating text boxes (`<w:txbxContent>`), hidden text (`<w:vanish/>`), or embedded binary OLE objects cause any selected sensitive string to remain in raw DOCX XML, verification fails (`passed=False`), original-format `kind=redacted` export is rejected with HTTP `409 Conflict`, and the user is directed to the sanitized `.txt` export (`kind=sanitized_txt`).
+   - Hyperlink relationship targets in `word/_rels/*.rels` are also scrubbed for matching sensitive values.
 3. **PDF Complex Structures**:
-   - PyMuPDF redacts matched text streams, OCR-mapped bounding boxes (including underlying image pixels), annotations, embedded attachments, and XMP/document metadata.
-   - If a selected value cannot be mapped to a PDF page coordinate (e.g., non-standard font encoding or XFA form), verification marks `passed=False`, reports `unmappedCount`, and offers the sanitized `.txt` fallback.
+   - PyMuPDF redacts matched text streams, rotated-page rects, OCR-mapped bounding boxes (including underlying image pixels on scanned and hybrid text+image PDFs), annotations, embedded attachments, and XMP/document metadata, saving with `garbage=4, deflate=True, clean=True`.
+   - Verification inspects extracted text, OCR layers, and decompressed PDF object streams (`xref_stream`). If any selected value cannot be mapped or survives, `passed=False`, original-format `kind=redacted` download is rejected with HTTP `409 Conflict`, and the sanitized `.txt` fallback is provided.
+   - Any findings deselected by the reviewer (such as `checksum_invalid` Aadhaar candidates) are explicitly flagged in `verification.warnings`.
 4. **Multilingual NER Coverage**:
-   - Local Presidio + spaCy NER (`en_core_web_sm`) covers English contextual person names and locations. Documents in non-Latin Indian scripts rely on pattern rules and manual redaction term selection.
+   - Empirical evaluation confirmed that neither `en_core_web_sm` nor `xx_ent_wiki_sm` provides reliable Hindi or Tamil contextual NER (`xx_ent_wiki_sm` returned zero entities on Tamil and mislabeled Hindi names). Therefore, local Presidio + spaCy NER (`en_core_web_sm`) is scoped to English text, while Hindi and Tamil documents use deterministic pattern/checksum rules (`AADHAAR`, `PAN`, `IFSC`, `INDIAN_MOBILE`, `EMAIL`, `BANK_ACCOUNT`) and explicit Unicode context-label rules (`नाम:`, `पता:`, `பெயர்:`, `முகவரி:`).
 5. **Local Extractive RAG & Meeting Minutes**:
    - Default `LocalExtractiveLLMProvider` and `LocalEmbeddingProvider` operate deterministically without external LLMs; semantic paraphrasing requires enabling `EMBEDDING_PROVIDER=sentence_transformers` (e.g., `BAAI/bge-small-en-v1.5`) or an explicit local `ollama` model.
    - Whisper STT does not perform speaker diarization; meeting action owners are assigned only when explicitly identified in the transcript.

@@ -57,5 +57,6 @@ All five modules of **SYNORA** (**ChangeLens**, **Institutional RAG**, **IndicSh
 
 ## 4. Hardware & Laptop Optimization
 
-- Lazy singleton model initialization for Presidio/spaCy, RapidOCR, SentenceTransformers, IndicTrans2, and Whisper avoids startup memory spikes and repeated disk loads.
-- Default workflows run 100% on CPU within standard 16 GB RAM limits; PyTorch-based providers support optional CUDA acceleration when available and chunked batch sizes (`batch_size=16` for IndicTrans2, `32` for SentenceTransformers).
+- Lazy singleton model initialization for Presidio/spaCy, RapidOCR, SentenceTransformers, IndicTrans2 (`use_cache=False` compatibility fix for `transformers 4.57` + ungated `prajdabre/rotary-indictrans2-*` fallback checkpoints), and Whisper avoids startup memory spikes and repeated disk loads.
+- Separated base dependencies (`backend/requirements.txt`) from optional AI model packages (`backend/requirements-ai.txt`) and added `setup.ps1`, `start.ps1`, `setup.sh`, and `start.sh` with explicit `--with-ai` / `--download-models` actions.
+- Default workflows run 100% on CPU within standard 16 GB RAM limits; PyTorch-based providers support optional CUDA acceleration when CUDA PyTorch is installed and chunked batch sizes (`batch_size=16` for IndicTrans2, `32` for SentenceTransformers).

@@ -46,8 +46,13 @@ class LocalExtractiveLLMProvider(LLMProvider):
         ]
         sentences: list[str] = []
         for block in cleaned_blocks:
-            for sent in re.split(r"(?<=[.!?])\s+|\n+", block):
-                s = sent.strip()
+            protected = re.sub(
+                r"\b(Dr|Mr|Mrs|Ms|Prof|St|Sr|Jr|Rs|No|vs|etc|e\.g|i\.e)\.",
+                r"\1<DOT>",
+                block,
+            )
+            for sent in re.split(r"(?<=[.!?])\s+|\n+", protected):
+                s = sent.replace("<DOT>", ".").strip()
                 if len(s) > 15:
                     sentences.append(s)
 

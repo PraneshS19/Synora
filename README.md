@@ -139,6 +139,32 @@ brew install ffmpeg
 
 ## 4. Installation from a Fresh Clone
 
+### Quick Setup & Launch Scripts (Windows & Linux)
+
+Convenient setup and launch scripts are provided at the repository root:
+
+- **Windows (PowerShell)**:
+  ```powershell
+  # Base offline installation (ChangeLens, RAG local, IndicShield, ForumNotes transcripts)
+  .\setup.ps1
+
+  # Full installation including optional AI packages (PyTorch, Transformers, Whisper, IndicTransToolkit)
+  # and explicit offline model weight caching (no HuggingFace account required)
+  .\setup.ps1 -WithAI -DownloadModels
+
+  # Start both FastAPI backend (127.0.0.1:8000) and Vite frontend (localhost:5173)
+  .\start.ps1
+  ```
+- **Linux (Fedora / Ubuntu)**:
+  ```bash
+  chmod +x setup.sh start.sh
+  ./setup.sh                  # Base setup
+  ./setup.sh --with-ai --download-models   # Optional AI packages + cached weights
+  ./start.sh
+  ```
+
+> **Note for NVIDIA RTX GPUs (e.g., RTX 4050)**: `backend/requirements-ai.txt` installs standard PyTorch from PyPI (CPU on Windows). For CUDA acceleration on Windows, install CUDA PyTorch into `backend\.venv` using `pip install torch --index-url https://download.pytorch.org/whl/cu124`.
+
 ### Windows (PowerShell)
 
 Open **two separate PowerShell terminals** to run the backend and frontend simultaneously.
@@ -230,25 +256,19 @@ npm run dev
 * **Licensing**: Built on BSD-licensed scikit-learn and NumPy.
 
 ### 2. IndicTranslate (AI4Bharat IndicTrans2)
-* **Model**: `ai4bharat/indictrans2-en-indic-dist-200M` (English to Indic) and `ai4bharat/indictrans2-indic-en-dist-200M` (Indic to English), or the full `1B` checkpoints.
+* **Models (Ungated, No Account Required)**: `prajdabre/rotary-indictrans2-en-indic-dist-200M` (English to Indic) and `prajdabre/rotary-indictrans2-indic-en-dist-200M` (Indic to English), or official `ai4bharat/indictrans2-*` checkpoints if authenticated on Hugging Face.
 * **License**: MIT / CC-BY 4.0.
-* **Dependencies**:
-  ```powershell
-  pip install torch transformers sentencepiece accelerate
-  pip install git+https://github.com/VarunGumma/IndicTransToolkit.git
-  ```
-* **Weight Download**: The backend **never** auto-downloads weights on startup. Pre-download the weights to your HuggingFace cache using the Hugging Face CLI:
-  ```powershell
-  huggingface-cli download ai4bharat/indictrans2-en-indic-dist-200M
-  ```
+* **Dependencies**: Listed in `backend/requirements-ai.txt` (`torch`, `transformers>=4.44.0,<5.0.0`, `huggingface-hub<1.0`, `sentencepiece`, `accelerate`, `einops`, `cython`, and `IndicTransToolkit`).
+* **Weight Download**: The backend **never** auto-downloads weights on startup. Run `.\setup.ps1 -WithAI -DownloadModels` (or `./setup.sh --with-ai --download-models`) or pre-download explicitly via `huggingface_hub.snapshot_download(...)`.
 * **Configuration**: Set in `backend/.env`:
   ```env
   TRANSLATION_PROVIDER=indictrans2
-  INDICTRANS2_EN_INDIC_MODEL=ai4bharat/indictrans2-en-indic-dist-200M
+  INDICTRANS2_EN_INDIC_MODEL=prajdabre/rotary-indictrans2-en-indic-dist-200M
+  INDICTRANS2_INDIC_EN_MODEL=prajdabre/rotary-indictrans2-indic-en-dist-200M
   ```
 * **Verification**: Run the smoke test:
   ```powershell
-  pytest backend/tests/test_live_providers.py -k test_live_indictrans2_smoke_test
+  .\backend\.venv\Scripts\python -m pytest backend/tests/test_live_providers.py -k test_live_indictrans2_smoke_test -v
   ```
 
 ### 3. ForumNotes (OpenAI Whisper)
@@ -384,19 +404,18 @@ To back up all collections, translation jobs, and saved meeting minutes:
 
 The backend test suite verifies upload validation, magic bytes verification, empty/corrupt file rejection, audio formats, Whisper setup handling, timestamped parsing, minutes regeneration, saved draft reopening, DOCX layouts, and rejection of unsupported cloud providers.
 
-#### Run Backend API & Unit Tests:
+#### Run Full Backend Test Suite:
 ```powershell
-# From the project root (using the backend virtualenv):
-.\backend\.venv\Scripts\python -m pytest backend/tests/test_changelens.py backend/tests/test_indicshield.py backend/tests/test_security_and_regressions.py backend/tests/test_api.py -v
+# From backend/ (with FFmpeg on PATH and AI stack installed):
+.\.venv\Scripts\python.exe -m pytest -v
 ```
-*Result: **60 passed, 1 skipped** (`test_meeting_audio_live_smoke_test` skips when FFmpeg is not on PATH).*
+*Observed Result: **69 passed, 0 skipped**.*
 
-#### Run Live Model Smoke Tests:
-Exercises real local IndicTrans2 translation and Whisper audio transcription when models and FFmpeg are present:
+#### Run Base-Only Tests (without optional AI packages or FFmpeg):
 ```powershell
-.\backend\.venv\Scripts\python -m pytest backend/tests/test_live_providers.py -v
+.\.venv\Scripts\python.exe -m pytest tests/test_api.py tests/test_changelens.py tests/test_indicshield.py tests/test_security_and_regressions.py -v
 ```
-*Result: **2 skipped** when optional `torch`/`transformers`/`openai-whisper`/FFmpeg packages are not installed in the base venv.*
+*Observed Result: **60 passed, 1 skipped** (`test_meeting_audio_live_smoke_test` skips when FFmpeg is absent from `PATH`).*
 
 ### Frontend Production Build
 
