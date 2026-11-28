@@ -10,7 +10,7 @@ from app.services.storage import storage_service
 from app.services.extractor import DocumentExtractor, DocumentPassage
 from app.services.meeting_docx_builder import build_meeting_docx
 from app.providers.audio import get_audio_provider
-from app.providers.llm import get_llm_provider, LocalExtractiveLLMProvider
+from app.providers.llm import get_llm_provider
 from app.models.schemas import (
     MeetingJobResponse,
     MeetingDraft,
@@ -25,7 +25,7 @@ class MeetingService:
         self.storage = storage_service
 
     def transcribe_audio(self, audio_file_id: str) -> TranscribeAudioResponse:
-        record = self.storage.get_file_record(audio_file_id)
+        record = self.storage.get_file_record(audio_file_id, expected_module="meeting")
         if not record:
             raise HTTPException(status_code=404, detail=f"Audio file '{audio_file_id}' not found.")
         file_path = self.storage.get_file_path(audio_file_id)
@@ -84,7 +84,7 @@ class MeetingService:
         audio_file_name: Optional[str] = None
         if audio_file_ids:
             for afid in audio_file_ids:
-                rec = self.storage.get_file_record(afid)
+                rec = self.storage.get_file_record(afid, expected_module="meeting")
                 if rec and not audio_file_name:
                     audio_file_name = rec["original_name"]
 
@@ -112,7 +112,7 @@ class MeetingService:
                 if audio_file_ids:
                     audio_provider = get_audio_provider()
                     for afid in audio_file_ids:
-                        record = self.storage.get_file_record(afid)
+                        record = self.storage.get_file_record(afid, expected_module="meeting")
                         if not record:
                             raise HTTPException(status_code=404, detail=f"Audio file '{afid}' not found.")
                         file_path = self.storage.get_file_path(afid)
@@ -126,7 +126,7 @@ class MeetingService:
                 # 2. Process transcript files if provided
                 if transcript_file_ids:
                     for tfid in transcript_file_ids:
-                        record = self.storage.get_file_record(tfid)
+                        record = self.storage.get_file_record(tfid, expected_module="meeting")
                         if not record:
                             raise HTTPException(status_code=404, detail=f"Transcript file '{tfid}' not found.")
                         file_path = self.storage.get_file_path(tfid)
@@ -194,31 +194,7 @@ class MeetingService:
             )
 
     def _generate_draft(self, transcript: str, user_title: Optional[str]) -> MeetingDraft:
-        llm = get_llm_provider()
-        
-        # If external LLM is configured (e.g. OpenAI)
-        if not isinstance(llm, LocalExtractiveLLMProvider):
-            system_instruction = (
-                "You are an institutional meeting minute generator. "
-                "Analyze the meeting transcript and generate a structured JSON draft with: "
-                "title (string), summary (string), discussions (array of {topic, points: [], timestamp}), "
-                "decisions (array of {decision, status: 'agreed'|'pending', evidence: string}), "
-                "actionItems (array of {task, owner: string|null, dueDate: string|null, uncertain: boolean}), "
-                "uncertainties (array of strings). "
-                "CRITICAL: Do NOT invent action owners or deadlines. If not explicitly stated, owner or dueDate MUST be null and uncertain=true. "
-                "Return ONLY valid JSON matching this structure without markdown formatting."
-            )
-            prompt = f"Transcript:\n{transcript[:12000]}\n\nGenerate structured minutes JSON:"
-            try:
-                res = llm.generate(prompt, system_instruction=system_instruction)
-                # Parse JSON
-                cleaned = re.sub(r"^```json\s*", "", res.strip(), flags=re.MULTILINE)
-                cleaned = re.sub(r"```$", "", cleaned.strip(), flags=re.MULTILINE)
-                data = json.loads(cleaned)
-                return MeetingDraft(**data)
-            except Exception:
-                # Fallback to deterministic extractive drafting
-                pass
+        get_llm_provider()
 
         # ── Deterministic Extractive Draft Engine ──────────────────────────
         title = user_title or "Meeting Record · Draft"
@@ -324,7 +300,17 @@ class MeetingService:
                     speaker = spk_comma.group(1).strip()
                     content = spk_comma.group(2).strip()
 
-            raw_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", content) if s.strip()]
+            # Protect common honorifics/abbreviations before sentence splitting
+            protected = re.sub(
+                r"\b(Dr|Mr|Mrs|Ms|Prof|St|Sr|Jr|Rs|No|vs|etc|e\.g|i\.e)\.",
+                r"\1<DOT>",
+                content,
+            )
+            raw_sents = [
+                s.replace("<DOT>", ".").strip()
+                for s in re.split(r"(?<=[.!?])\s+", protected)
+                if s.strip()
+            ]
             for s in raw_sents:
                 statements.append((speaker, s))
 

@@ -43,28 +43,13 @@ def test_live_indictrans2_smoke_test():
         )
 
     # ── Check whether model weights are in local cache ────────────────
-    from transformers import AutoTokenizer
-    candidates = [
-        settings.INDICTRANS2_EN_INDIC_MODEL,
-        "naklitechie/indictrans2-en-indic-dist-200M",
-        "ai4bharat/indictrans2-en-indic-dist-200M",
-    ]
-    has_local_weights = False
-    for cand in candidates:
-        try:
-            AutoTokenizer.from_pretrained(
-                cand, trust_remote_code=True, local_files_only=True
-            )
-            has_local_weights = True
-            break
-        except (OSError, ValueError, EnvironmentError):
-            continue
-
-    if not has_local_weights:
-        pytest.skip(
-            f"IndicTrans2 model weights are not in the local HuggingFace cache (~1.1 GB). "
-            f"Download with 'hf download {settings.INDICTRANS2_EN_INDIC_MODEL}' and re-run."
-        )
+    from huggingface_hub import snapshot_download
+    from app.providers.translation import CHECKPOINT_REVISIONS
+    model = settings.INDICTRANS2_EN_INDIC_MODEL
+    try:
+        snapshot_download(model, revision=CHECKPOINT_REVISIONS[model], local_files_only=True)
+    except OSError:
+        pytest.skip("Pinned IndicTrans2 weights are not cached. See README model preparation.")
 
     # ── Both deps and weights are available — run real translations ──
     provider = IndicTrans2Provider()

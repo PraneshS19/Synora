@@ -16,6 +16,23 @@ from app.models.schemas import (
 SUPPORTED_SOURCE_LANGUAGES = {"English", "Tamil", "Hindi", "Telugu", "Kannada", "Malayalam"}
 SUPPORTED_TARGET_LANGUAGES = {"Tamil", "Hindi", "Telugu", "Kannada", "Malayalam", "Bengali", "Marathi", "English"}
 
+def _evaluate_translation_segment(source: str, translated: str) -> tuple[str, Optional[float]]:
+    """
+    Deterministically evaluate whether a machine-translated segment is non-blank,
+    and not an unmodified copy of source text.
+    Returns the review flag and a compatibility field for confidence.
+    Neural providers do not supply calibrated confidence probabilities.
+    """
+    t = (translated or "").strip()
+    if not t:
+        return "no_model", 0.0
+    if t == source.strip():
+        # Never treat echoed source text as a verified translation
+        return "unreviewed", 0.0
+
+
+    return "unreviewed", None
+
 class TranslationService:
     def __init__(self):
         self.storage = storage_service
@@ -54,7 +71,7 @@ class TranslationService:
         source_file_name = None
         source_file_ext = None
         if file_ids:
-            rec = self.storage.get_file_record(file_ids[0])
+            rec = self.storage.get_file_record(file_ids[0], expected_module="translate")
             if rec:
                 source_file_name = rec.get("original_name")
                 source_file_ext = Path(source_file_name).suffix.lower() if source_file_name else None
@@ -70,7 +87,7 @@ class TranslationService:
         raw_segments = []
         if is_structured_docx:
             fid = file_ids[0]
-            record = self.storage.get_file_record(fid)
+            record = self.storage.get_file_record(fid, expected_module="translate")
             if not record:
                 raise HTTPException(status_code=404, detail=f"File ID '{fid}' not found.")
             file_path = self.storage.get_file_path(fid)
@@ -91,7 +108,7 @@ class TranslationService:
                 raw_texts.append(source_text.strip())
 
             for fid in file_ids:
-                record = self.storage.get_file_record(fid)
+                record = self.storage.get_file_record(fid, expected_module="translate")
                 if not record:
                     raise HTTPException(status_code=404, detail=f"File ID '{fid}' not found.")
                 file_path = self.storage.get_file_path(fid)
@@ -116,11 +133,11 @@ class TranslationService:
             raw_segments = [
                 s.strip()
                 for s in re.split(r"(?<=[.!?\n])\s+", full_content)
-                if s.strip() and len(s.strip()) > 3
+                if s.strip()
             ]
 
             if not raw_segments:
-                raw_segments = [full_content[:500]]
+                raw_segments = [full_content]
 
             texts_to_translate = raw_segments
 
@@ -151,14 +168,18 @@ class TranslationService:
                         trans = next(trans_iter, "")
                     else:
                         trans = ""
-                    is_seg_blank = not (trans and trans.strip())
-                    flag = "no_model" if (is_unconfigured or is_seg_blank) else "unreviewed"
+                    if is_unconfigured:
+                        flag, score = "no_model", 0.0
+                        out_trans = ""
+                    else:
+                        flag, score = _evaluate_translation_segment(block.text, trans)
+                        out_trans = "" if flag == "no_model" else trans
                     segments.append(TranslationSegment(
                         id=f"seg-{idx}",
                         source=block.text,
-                        translated=trans if not is_unconfigured else "",
+                        translated=out_trans,
                         reviewFlag=flag,
-                        confidence=0.0 if (is_unconfigured or is_seg_blank) else 0.92,
+                        confidence=score,
                         blockType=block.block_type,
                         blockLevel=block.block_level,
                         styleName=block.style_name,
@@ -171,14 +192,18 @@ class TranslationService:
                     ))
             else:
                 for idx, (src, trans) in enumerate(zip(raw_segments, translated_results), start=1):
-                    is_seg_blank = not (trans and trans.strip())
-                    flag = "no_model" if (is_unconfigured or is_seg_blank) else "unreviewed"
+                    if is_unconfigured:
+                        flag, score = "no_model", 0.0
+                        out_trans = ""
+                    else:
+                        flag, score = _evaluate_translation_segment(src, trans)
+                        out_trans = "" if flag == "no_model" else trans
                     segments.append(TranslationSegment(
                         id=f"seg-{idx}",
                         source=src,
-                        translated=trans if not is_unconfigured else "",
+                        translated=out_trans,
                         reviewFlag=flag,
-                        confidence=0.0 if (is_unconfigured or is_seg_blank) else 0.92,
+                        confidence=score,
                         blockType="paragraph",
                         blockLevel=0,
                         blockOrder=idx,
@@ -265,30 +290,23 @@ class TranslationService:
             )
 
     def update_segment(self, job_id: str, segment_id: str, new_translated: str, review_flag: str = "edited") -> TranslationJobResponse:
-        job = self.get_job(job_id)
-        if not job:
-            raise HTTPException(status_code=404, detail="Translation job not found.")
-
-        updated = False
-        for seg in job.segments:
-            if seg.id == segment_id:
-                seg.translated = new_translated
-                seg.reviewFlag = review_flag
-                updated = True
-                break
-
-        if not updated:
-            raise HTTPException(status_code=404, detail=f"Segment '{segment_id}' not found in job.")
-
-        segments_json = json.dumps([s.model_dump() for s in job.segments])
         with self.storage._get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
+            # Lock before reading the shared segment list to preserve concurrent edits.
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT segments_json FROM translation_jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Translation job not found.")
+            segments = [TranslationSegment(**segment) for segment in json.loads(row["segments_json"] or "[]")]
+            selected = next((segment for segment in segments if segment.id == segment_id), None)
+            if selected is None:
+                raise HTTPException(status_code=404, detail="Translation segment not found.")
+            selected.translated = new_translated
+            selected.reviewFlag = review_flag
+            conn.execute(
                 "UPDATE translation_jobs SET segments_json = ? WHERE id = ?",
-                (segments_json, job_id)
+                (json.dumps([segment.model_dump() for segment in segments]), job_id),
             )
-            conn.commit()
+        return self.get_job(job_id)
 
-        return job
 
 translation_service = TranslationService()

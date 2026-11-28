@@ -1,135 +1,22 @@
 from abc import ABC, abstractmethod
-import re
+import threading
+from typing import Any
 from app.config import settings
 
-# Institutional term vocabulary mapping for Indian languages (English -> Indic)
-INSTITUTIONAL_GLOSSARY = {
-    "tamil": {
-        "policy": "கொள்கை",
-        "guidelines": "வழிகாட்டுதல்கள்",
-        "admission": "சேர்க்கை",
-        "admissions": "மாணவர் சேர்க்கை",
-        "academic": "கல்விசார்",
-        "council": "மன்றம்",
-        "information": "தகவல்",
-        "document": "ஆவணம்",
-        "notice": "அறிவிப்பு",
-        "meeting": "கூட்டம்",
-        "decision": "முடிவு",
-        "minutes": "கூட்டக் குறிப்புகள்",
-        "deadline": "கடைசி தேதி",
-        "action item": "செயல் திட்டம்",
-        "confidential": "ரகசியமானது",
-        "student": "மாணவர்",
-        "institution": "நிறுவனம்",
-        "approved": "ஒப்புதல் அளிக்கப்பட்டது",
-        "review": "மறுஆய்வு",
-        "status": "நிலை",
-        "report": "அறிக்கை",
-        "calendar": "நாட்காட்டி",
-        "process": "செயல்முறை",
-        "circular": "சுற்றறிக்கை",
-        "verification": "சரிபார்ப்பு",
-    },
-    "hindi": {
-        "policy": "नीति",
-        "guidelines": "दिशा-निर्देश",
-        "admission": "प्रवेश",
-        "admissions": "प्रवेश प्रक्रिया",
-        "academic": "शैक्षणिक",
-        "council": "परिषद",
-        "information": "सूचना",
-        "document": "दस्तावेज़",
-        "notice": "सूचना",
-        "meeting": "बैठक",
-        "decision": "निर्णय",
-        "minutes": "कार्यवृत्त",
-        "deadline": "अंतिम तिथि",
-        "action item": "कार्य बिंदु",
-        "confidential": "गोपनीय",
-        "student": "छात्र",
-        "institution": "संस्थान",
-        "approved": "स्वीकृत",
-        "review": "समीक्षा",
-        "status": "स्थिति",
-        "report": "रिपोर्ट",
-        "calendar": "कैलेंडर",
-        "process": "प्रक्रिया",
-        "circular": "परिपत्र",
-        "verification": "सत्यापन",
-    },
-    "telugu": {
-        "policy": "విధానం",
-        "guidelines": "మార్గదర్శకాలు",
-        "admission": "ప్రవేశం",
-        "admissions": "ప్రవేశాలు",
-        "academic": "విద్యా",
-        "council": "మండలి",
-        "information": "సమాచారం",
-        "document": "పత్రం",
-        "meeting": "సమావేశం",
-        "decision": "నిర్ణయం",
-        "minutes": "సమావేశ నివేదిక",
-        "deadline": "గడువు తేదీ",
-    },
-    "kannada": {
-        "policy": "ನೀತಿ",
-        "guidelines": "ಮಾರ್ಗಸೂಚಿಗಳು",
-        "admission": "ಪ್ರವೇಶ",
-        "admissions": "ಪ್ರವೇಶಗಳು",
-        "academic": "ಶೈಕ್ಷಣಿಕ",
-        "council": "ಮಂಡಳಿ",
-        "information": "ಮಾಹಿತಿ",
-        "document": "ದಾಖಲೆ",
-        "meeting": "ಸಭೆ",
-        "decision": "ನಿರ್ಧಾರ",
-        "minutes": "ಸಭಾ ನಡಾವಳಿ",
-    },
-    "malayalam": {
-        "policy": "നയം",
-        "guidelines": "മാർഗ്ഗനിർദ്ദേശങ്ങൾ",
-        "admission": "പ്രവേശനം",
-        "admissions": "പ്രവേശന നടപടികൾ",
-        "academic": "അക്കാദമിക്",
-        "council": "കൗൺസിൽ",
-        "information": "വിവരം",
-        "document": "രേഖ",
-        "meeting": "യോഗം",
-        "decision": "തീരുമാനം",
-        "minutes": "യോഗക്കുറിപ്പുകൾ",
-    },
-    "bengali": {
-        "policy": "নীতি",
-        "guidelines": "নির্দেশিকাবলী",
-        "admission": "ভর্তি",
-        "admissions": "ভর্তি প্রক্রিয়া",
-        "academic": "শিক্ষাগত",
-        "council": "পরিষদ",
-        "information": "তথ্য",
-        "document": "নথি",
-        "meeting": "বৈঠক",
-        "decision": "সিদ্ধান্ত",
-        "minutes": "কার্যবিবরণী",
-    },
-    "marathi": {
-        "policy": "धोरण",
-        "guidelines": "मार्गदर्शक तत्त्वे",
-        "admission": "प्रवेश",
-        "admissions": "प्रवेश प्रक्रिया",
-        "academic": "शैक्षणिक",
-        "council": "परिषद",
-        "information": "माहिती",
-        "document": "दस्तऐवज",
-        "meeting": "बैठक",
-        "decision": "निर्णय",
-        "minutes": "इतिवृत्त",
-    }
+_INDICTRANS2_CACHE: dict[str, tuple[Any, Any, str, Any]] = {}
+_INDICTRANS2_LOCK = threading.Lock()
+_INDICTRANS2_INFERENCE_LOCK = threading.Lock()
+CHECKPOINT_REVISIONS = {
+    "prajdabre/rotary-indictrans2-en-indic-dist-200M": "23249dd48107a6207a4ac1fba62789c884458f0f",
+    "prajdabre/rotary-indictrans2-indic-en-dist-200M": "00213ee82929050694b162123bb26a8dc177cdae",
 }
+
 
 class TranslationProvider(ABC):
     @abstractmethod
     def translate_segments(self, segments: list[str], source_lang: str, target_lang: str) -> list[str]:
         pass
+
 
 class LocalTranslationProvider(TranslationProvider):
     """
@@ -138,26 +25,16 @@ class LocalTranslationProvider(TranslationProvider):
     Never produces glossary substitutions, unchanged English, or mixed-language text.
     """
     def translate_segments(self, segments: list[str], source_lang: str, target_lang: str) -> list[str]:
-        # Return blank segments so human reviewers can enter or edit translations manually
-        # without presenting glossary substitutions as machine translations.
         return ["" for _ in segments]
+
 
 class IndicTrans2Provider(TranslationProvider):
     """
     AI4Bharat IndicTrans2 Neural Machine Translation integration.
-    Model checkpoint: ai4bharat/indictrans2-en-indic-1B (~4 GB download).
-    License: MIT / CC-BY 4.0.
-
-    Dependencies (pip):
-        transformers, torch, sentencepiece, accelerate
-        IndicTransToolkit  (pip install git+https://github.com/VarunGumma/IndicTransToolkit.git)
-
-    The constructor does NOT auto-download multi-GB weights.
-    Pre-download with:
-        huggingface-cli download ai4bharat/indictrans2-en-indic-1B
+    Supports English <-> Indic directions using local HuggingFace cache checkpoints.
+    The supported Rotary checkpoint model cards declare MIT.
     """
 
-    # ── BCP-47 language-code map used by IndicTrans2 ──────────────────
     _LANG_MAP: dict[str, str] = {
         "english": "eng_Latn",
         "hindi": "hin_Deva",
@@ -178,8 +55,10 @@ class IndicTrans2Provider(TranslationProvider):
 
     def __init__(self) -> None:
         self.model_name: str = settings.INDICTRANS2_EN_INDIC_MODEL
+        self._check_dependencies()
 
-        # ── Step 1: check Python dependencies ─────────────────────────
+    @staticmethod
+    def _check_dependencies() -> None:
         missing: list[str] = []
         for pkg in ("transformers", "torch", "sentencepiece"):
             try:
@@ -194,7 +73,7 @@ class IndicTrans2Provider(TranslationProvider):
             except ImportError:
                 missing.append(
                     "IndicTransToolkit "
-                    "(pip install git+https://github.com/VarunGumma/IndicTransToolkit.git)"
+                    "(install backend/requirements-ai.txt)"
                 )
 
         if missing:
@@ -203,67 +82,47 @@ class IndicTrans2Provider(TranslationProvider):
                 f"Install them before selecting TRANSLATION_PROVIDER=indictrans2."
             )
 
-        # ── Step 2: probe HuggingFace cache for local weights ────────
-        import torch
-        from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+    @staticmethod
+    def _load_bundle(model_repo: str) -> tuple[Any, Any, str, Any]:
+        revision = CHECKPOINT_REVISIONS.get(model_repo)
+        if revision is None:
+            raise ValueError("IndicTrans2 requires a supported, pinned checkpoint. See backend/.env.example.")
+        with _INDICTRANS2_LOCK:
+            if model_repo in _INDICTRANS2_CACHE:
+                return _INDICTRANS2_CACHE[model_repo]
 
-        model_candidates = [self.model_name]
-        if "indictrans2-en-indic-dist-200M" in self.model_name:
-            for fallback in ("naklitechie/indictrans2-en-indic-dist-200M", "ai4bharat/indictrans2-en-indic-dist-200M"):
-                if fallback not in model_candidates:
-                    model_candidates.append(fallback)
+            import torch
+            from app.providers.indictrans_compat import load_rotary_model
+            from app.providers.indictrans_tokenizer import IndicTransTokenizer
 
-        last_err = None
-        loaded = False
-        for candidate in model_candidates:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
             try:
-                # local_files_only=True ensures nothing is downloaded
-                self._tokenizer = AutoTokenizer.from_pretrained(
-                    candidate,
-                    trust_remote_code=True,
-                    local_files_only=True,
+                tokenizer = IndicTransTokenizer.from_pretrained(
+                    model_repo, revision=revision, local_files_only=True,
                 )
-                self._model = AutoModelForSeq2SeqLM.from_pretrained(
-                    candidate,
-                    trust_remote_code=True,
-                    torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
-                    low_cpu_mem_usage=True,
-                    local_files_only=True,
+                model = load_rotary_model(
+                    model_repo, revision, dtype=torch.float16 if device == "cuda" else torch.float32,
                 )
-                self.model_name = candidate
-                loaded = True
-                break
-            except (OSError, ValueError, EnvironmentError) as exc:
-                last_err = exc
+            except OSError as exc:
+                raise RuntimeError(
+                    f"The pinned IndicTrans2 checkpoint '{model_repo}' is unavailable locally. "
+                    "Prepare the pinned models as described in README or select TRANSLATION_PROVIDER=local."
+                ) from exc
+            model = model.to(device)
+            model.eval()
 
-        if not loaded:
-            raise RuntimeError(
-                f"IndicTrans2 model weights for '{self.model_name}' are not present in "
-                f"the local HuggingFace cache (~1.1 GB). Download them first:\n"
-                f"  hf download {self.model_name}\n"
-                f"Or choose a different provider: TRANSLATION_PROVIDER=local\n"
-                f"(Underlying error: {last_err})"
-            )
+            try:
+                from IndicTransToolkit.processor import IndicProcessor
+            except ImportError:
+                from indictranstoolkit.processor import IndicProcessor
+            ip = IndicProcessor(inference=True)
 
-        # ── Step 3: move to device and set eval mode ─────────────────
-        self._device = "cuda" if torch.cuda.is_available() else "cpu"
-        self._model = self._model.to(self._device)
-        self._model.eval()
-
-        # ── Step 4: initialise IndicProcessor ────────────────────────
-        try:
-            from IndicTransToolkit.processor import IndicProcessor
-        except ImportError:
-            from indictranstoolkit.processor import IndicProcessor
-        self._ip = IndicProcessor(inference=True)
-
-    # ------------------------------------------------------------------ #
+            bundle = (tokenizer, model, device, ip)
+            _INDICTRANS2_CACHE[model_repo] = bundle
+            return bundle
 
     @classmethod
     def _resolve_lang_code(cls, lang_name: str) -> str:
-        """Map a human-readable language name to the BCP-47 code
-        expected by IndicTrans2.  Raises ValueError for unsupported
-        languages."""
         key = lang_name.strip().lower()
         code = cls._LANG_MAP.get(key)
         if code is None:
@@ -274,6 +133,56 @@ class IndicTrans2Provider(TranslationProvider):
             )
         return code
 
+    def _run_batch(
+        self,
+        segments: list[str],
+        src_code: str,
+        tgt_code: str,
+        bundle: tuple[Any, Any, str, Any],
+        batch_size: int = 16,
+    ) -> list[str]:
+        import torch
+
+        tokenizer, model, device, processor = bundle
+        results: list[str] = []
+
+        for start in range(0, len(segments), batch_size):
+            chunk = segments[start : start + batch_size]
+            # The toolkit queues number/URL placeholders during preprocessing.
+            # A failed tokenization or generation must not contaminate later calls.
+            ip = type(processor)(inference=True)
+            batch = ip.preprocess_batch(list(chunk), src_lang=src_code, tgt_lang=tgt_code)
+            inputs = tokenizer(
+                batch,
+                padding="longest",
+                return_tensors="pt",
+            ).to(device)
+            if inputs.input_ids.shape[1] > 256:
+                raise ValueError("A source segment exceeds 256 model tokens. Split it into shorter paragraphs or sentences.")
+
+            with torch.no_grad():
+                generated = model.generate(
+                    **inputs,
+                    use_cache=False,
+                    min_length=0,
+                    max_length=256,
+                    num_beams=5,
+                    num_return_sequences=1,
+                )
+
+            decoded = tokenizer.batch_decode(
+                generated,
+                skip_special_tokens=True,
+                clean_up_tokenization_spaces=True,
+            )
+
+            translations = ip.postprocess_batch(decoded, lang=tgt_code)
+            if len(translations) != len(chunk):
+                raise RuntimeError("IndicTrans2 returned an unexpected number of segments.")
+            results.extend(translations)
+
+        return results
+
     def translate_segments(
         self,
         segments: list[str],
@@ -283,51 +192,21 @@ class IndicTrans2Provider(TranslationProvider):
         if not segments:
             return []
 
-        import torch
-
         src_code = self._resolve_lang_code(source_lang)
         tgt_code = self._resolve_lang_code(target_lang)
 
-        # Pre-process through IndicProcessor
-        batch = self._ip.preprocess_batch(
-            list(segments), src_lang=src_code, tgt_lang=tgt_code
-        )
+        if src_code == tgt_code:
+            raise ValueError("Source and target languages must differ.")
+        # Preprocessing and target-tokenizer mode both mutate the shared bundle.
+        with _INDICTRANS2_INFERENCE_LOCK:
+            if src_code != "eng_Latn":
+                indic_en = self._load_bundle(settings.INDICTRANS2_INDIC_EN_MODEL)
+                segments = self._run_batch(segments, src_code, "eng_Latn", indic_en)
+            if tgt_code != "eng_Latn":
+                en_indic = self._load_bundle(self.model_name)
+                segments = self._run_batch(segments, "eng_Latn", tgt_code, en_indic)
+        return segments
 
-        inputs = self._tokenizer(
-            batch,
-            padding="longest",
-            truncation=True,
-            max_length=256,
-            return_tensors="pt",
-        ).to(self._device)
-
-        with torch.no_grad():
-            generated = self._model.generate(
-                **inputs,
-                use_cache=True,
-                min_length=0,
-                max_length=256,
-                num_beams=5,
-                num_return_sequences=1,
-            )
-
-        with self._tokenizer.as_target_tokenizer():
-            decoded = self._tokenizer.batch_decode(
-                generated,
-                skip_special_tokens=True,
-                clean_up_tokenization_spaces=True,
-            )
-
-        # Post-process (de-tokenize, script-specific fixes)
-        translations = self._ip.postprocess_batch(decoded, lang=tgt_code)
-
-        if len(translations) != len(segments):
-            # Safety fallback — should not happen with correct pre-processing
-            return LocalTranslationProvider().translate_segments(
-                segments, source_lang, target_lang
-            )
-
-        return translations
 
 class NullTranslationProvider(TranslationProvider):
     """
@@ -336,6 +215,7 @@ class NullTranslationProvider(TranslationProvider):
     """
     def translate_segments(self, segments: list[str], source_lang: str, target_lang: str) -> list[str]:
         return ["" for _ in segments]
+
 
 def get_translation_provider() -> TranslationProvider:
     provider_name = settings.TRANSLATION_PROVIDER.lower()
@@ -346,5 +226,6 @@ def get_translation_provider() -> TranslationProvider:
     elif provider_name == "indictrans2":
         return IndicTrans2Provider()
     else:
-        raise ValueError(f"Unknown TRANSLATION_PROVIDER: '{provider_name}'. Supported: 'local', 'indictrans2', 'none'.")
-
+        raise ValueError(
+            f"Unknown TRANSLATION_PROVIDER: '{provider_name}'. Supported: 'local', 'indictrans2', 'none'."
+        )

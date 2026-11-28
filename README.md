@@ -1,455 +1,214 @@
 # SYNORA
 
-SYNORA is an institutional document intelligence platform engineered for universities, administrative bodies, and organizations requiring private, verifiable document processing. It pairs a React + TypeScript frontend with a Python + FastAPI backend.
+SYNORA is a local-first document intelligence application for institutional records. A React interface connects to FastAPI for document comparison, grounded questions, sensitive-information review, translation, and meeting documentation.
 
-The platform is designed around local-first execution: all core workflows—vector search, evidence synthesis, multilingual translation, audio transcription, and minutes drafting—operate completely on your machine without external cloud APIs, usage fees, or data leaks.
+## Features
 
----
+| Workspace | Supported processing |
+| --- | --- |
+| ChangeLens | Compare TXT, DOCX, and searchable PDF files, including cross-format inputs. Review added, removed, modified, and moved text with source locations. Export JSON, TXT, or DOCX reports. |
+| Institutional RAG | Index private collections using local hashing or BGE-small embeddings. Ask questions and inspect supporting excerpts and source references. |
+| IndicShield | Detect supported Indian identifiers, email addresses, contextual names, and addresses using patterns and local NER/OCR. Review findings and export checked redactions or redacted extracted text. |
+| IndicTranslate | Run local IndicTrans2 English–Indic translation and Indic–Indic translation through English. Review editable segments and export TXT or structured DOCX. Without weights, enter manual translation drafts. |
+| ForumNotes | Transcribe WAV, MP3, or M4A with local Whisper and FFmpeg, or upload a transcript. Review timestamped text, generate extractive minutes, edit saved drafts, and export DOCX. |
 
-## Table of Contents
+## Architecture
 
-1. [Project Overview](#1-project-overview)
-2. [Technology and Architecture](#2-technology-and-architecture)
-3. [Prerequisites](#3-prerequisites)
-4. [Installation from a Fresh Clone](#4-installation-from-a-fresh-clone)
-5. [Model and Dependency Setup](#5-model-and-dependency-setup)
-6. [How to Use Each Module](#6-how-to-use-each-module)
-7. [Configuration](#7-configuration)
-8. [Data, Privacy, and Persistence](#8-data-privacy-and-persistence)
-9. [Tests and Production Build](#9-tests-and-production-build)
-10. [Troubleshooting](#10-troubleshooting)
-11. [Repository Hygiene and Contribution Handoff](#11-repository-hygiene-and-contribution-handoff)
-
----
-
-## 1. Project Overview
-
-### Implemented Modules
-
-* **02 — Institutional RAG** *(Fully Implemented)*:
-  Document-grounded question answering over private collections. Parses PDFs, DOCX, and TXT files, indexes passages with local subword embeddings, and retrieves citations with exact file names, page numbers, and section titles. If evidence is missing, it explicitly reports that no statement was found rather than inventing facts.
-* **04 — IndicTranslate** *(Fully Implemented)*:
-  Reviewable document translation between English and Indian languages (Tamil, Hindi, Telugu, Kannada, Malayalam, Bengali, Marathi). Supports DOCX and TXT upload and download. Reconstructs DOCX documents preserving headings, bulleted lists, tables, and pagination without flattening layouts. Integrates with AI4Bharat IndicTrans2 for local neural machine translation.
-* **05 — ForumNotes** *(Fully Implemented)*:
-  Speech-to-text transcription and structured meeting minutes synthesis. Transcribes MP3, WAV, and M4A recordings locally using OpenAI Whisper. Extracts key discussion topics with timestamps, formal decisions, and action items with owners and deadlines. Features an interactive transcript editor, SQLite draft persistence, draft reopening, and institutional formatted DOCX export.
-
-### Prototype Modules
-
-* **01 — ChangeLens** *(Prototype UI mode)*:
-  Visual document version comparison interface. Allows selecting earlier and revised document versions to inspect diff structures. Server-side automated comparison requires configuring a custom diff engine.
-* **03 — IndicShield** *(Prototype UI mode)*:
-  PII and sensitive information inspection interface. Displays illustrative privacy detection cards. Server-side scanning and redaction require configuring a security provider.
-
----
-
-## 2. Technology and Architecture
-
-### System Stack
-
-| Layer | Technologies | Notes |
-| :--- | :--- | :--- |
-| **Frontend** | React 19, TypeScript 5.9, Vite 8.3 | Hash-based routing, dark theme UI, zero UI component libraries |
-| **Backend** | Python 3.10–3.13, FastAPI 0.110, Uvicorn 0.28 | Asynchronous REST API with CORS middleware and stream handling |
-| **Data Validation** | Pydantic v2, Python-Multipart | Strict schema enforcement and magic-byte file validation |
-| **Document Processing** | PyPDF 4.0+, Python-Docx 1.1+ | Multi-format text and structure extraction |
-| **Local Vector Search** | Scikit-Learn 1.4+, NumPy 1.26+ | Normalized character n-gram hashing vectorizer (256 dimensions) |
-| **Local Neural MT** | AI4Bharat IndicTrans2, PyTorch, Transformers | Optional local neural translation (~1.1 GB dist-200M or 4 GB 1B) |
-| **Local Audio STT** | OpenAI Whisper, FFmpeg | Local speech-to-text with segment timestamp preservation |
-| **Database & Storage** | SQLite 3, Local File Storage | Stored in `backend/data/synora.db` and `backend/data/uploads/` |
-
-### Architecture and Request Flow
-
-```
-                      +---------------------------------------+
-                      |         React + Vite Frontend         |
-                      |        http://localhost:5173          |
-                      +-------------------+-------------------+
-                                          |
-                                    /api/* proxy
-                                          v
-                      +---------------------------------------+
-                      |          FastAPI Backend API          |
-                      |        http://127.0.0.1:8000          |
-                      +-------------------+-------------------+
-                                          |
-         +--------------------------------+--------------------------------+
-         |                                |                                |
-         v                                v                                v
-+------------------+             +------------------+             +------------------+
-| Institutional    |             | IndicTranslate   |             | ForumNotes       |
-| RAG Service      |             | Service          |             | Service          |
-+--------+---------+             +--------+---------+             +--------+---------+
-         |                                |                                |
-         | Scikit Hashing                 | IndicTrans2 (Torch)            | Whisper + FFmpeg
-         | Extractive Synthesizer         | DOCX Layout Builder            | DOCX Report Builder
-         v                                v                                v
-+------------------------------------------------------------------------------------+
-|                         Local Persistence & Storage                                |
-|   - SQLite: backend/data/synora.db (Collections, Chunks, Jobs, Drafts)             |
-|   - Disk:   backend/data/uploads/  (Private raw documents and audio recordings)     |
-+------------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+  Browser[React · TypeScript · Vite] --> API[FastAPI on localhost]
+  API --> Change[ChangeLens]
+  API --> RAG[Institutional RAG]
+  API --> Shield[IndicShield]
+  API --> Translate[IndicTranslate]
+  API --> Meetings[ForumNotes]
+  RAG --> BGE[Local hashing or BGE-small]
+  Shield --> Detection[Patterns · spaCy/Presidio · local OCR]
+  Translate --> MT[Local IndicTrans2]
+  Meetings --> Speech[FFmpeg · local Whisper]
+  API --> DB[(SQLite)]
+  API --> Files[Private local document storage]
 ```
 
-### Local Runtime Guarantee
+Python handles extraction, comparison, retrieval, redaction, and reports. SQLite stores jobs, indexes, and drafts. The application creates runtime directories under `backend/data/`. Hash routes allow direct workspace reloads. Existing styles preserve the dark interface and workflow animations.
 
-All default providers execute 100% offline on your machine. At runtime, SYNORA makes no external outbound network calls or API requests. No account keys or subscriptions are required.
+## Requirements
 
----
+- Python 3.11–3.13. Windows verification used Python 3.11.0.
+- Node.js 20.19+ in the Node 20 series, or 22.12+, and npm. Windows verification used Node 24.11.0 and npm 11.6.1.
+- FFmpeg on PATH for audio. The verified workstation binary was FFmpeg 9.1.
+- Internet access for dependencies and explicit model preparation. Normal local providers use cached weights.
+- CPU processing is supported. GPU processing requires compatible PyTorch. GPU performance and maximum workloads remain unverified.
+- Bidirectional translation needs about 1.7 GB for its two checkpoints, plus runtime memory and other model caches. Use one model-heavy workflow at a time on memory-constrained systems.
 
-## 3. Prerequisites
+The backend is intended for one operator on a trusted workstation. Keep it bound to loopback.
 
-### Operating System
-* **Windows 10 / 11** (recommended and primary test environment)
-* **Linux** (Ubuntu 22.04+ or Debian 12+)
-* **macOS** (12+ Monterey, Ventura, Sonoma)
+## Installation
 
-### Runtimes and Compilers
-* **Python**: `3.10`, `3.11`, `3.12`, or `3.13` (tested with Python 3.13.1)
-* **Node.js**: `v18.0.0` or higher (tested with Node v20/v22) and `npm`
-
-### System Tools: FFmpeg (Required for Audio Processing)
-FFmpeg is required by OpenAI Whisper and the backend audio decodability validator to decode `.mp3`, `.wav`, and `.m4a` files.
-
-#### Windows Installation via WinGet:
-```powershell
-winget install Gyan.FFmpeg
+```sh
+git clone https://github.com/PraneshS19/Synora.git
+cd Synora
 ```
 
-#### Windows Verification:
-Close and reopen your terminal, then run:
-```powershell
-ffmpeg -version
-```
-If `ffmpeg` is not recognized, add the directory containing `ffmpeg.exe` (typically under `AppData\Local\Microsoft\WinGet\Packages\...` or `C:\Program Files\ffmpeg\bin`) to your Windows User or System `PATH` environment variable.
-
-#### Linux Installation:
-```bash
-sudo apt update && sudo apt install -y ffmpeg
-```
-
-#### macOS Installation:
-```bash
-brew install ffmpeg
-```
-
-### Hardware Considerations
-* **Base Platform (RAG & Local Translation)**: Runs on standard CPU hardware with at least 4 GB of system RAM.
-* **AI4Bharat IndicTrans2 (Optional Neural MT)**: Requires ~1.1 GB disk space for the distilled model (`dist-200M`) or ~4 GB for `1B`. Recommended: 4 GB+ GPU VRAM or 8 GB+ free system RAM for CPU inference.
-* **OpenAI Whisper (Optional Audio STT)**: The default `base` model requires ~140 MB disk space and ~1 GB RAM. Automatically uses NVIDIA CUDA if available (`WHISPER_DEVICE=auto`), and falls back cleanly to CPU if CUDA is absent.
-
----
-
-## 4. Installation from a Fresh Clone
-
-### Windows (PowerShell)
-
-Open **two separate PowerShell terminals** to run the backend and frontend simultaneously.
-
-#### Terminal 1: Backend Setup & Server
+### Windows PowerShell
 
 ```powershell
-# 1. Clone the repository and navigate into the project
-git clone https://github.com/your-org/synora.git
-cd synora\backend
-
-# 2. Create and activate a Python virtual environment
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-
-# 3. Install backend dependencies
-pip install -r requirements.txt
-
-# 4. Initialize the environment file from template
-Copy-Item .env.example .env
-
-# 5. Start the backend service
-python run.py
+python -m venv backend/.venv
+.\backend\.venv\Scripts\python.exe -m pip install --upgrade pip setuptools
+.\backend\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+.\backend\.venv\Scripts\python.exe -m spacy download en_core_web_sm
+if (-not (Test-Path backend/.env)) { Copy-Item backend/.env.example backend/.env }
+npm.cmd ci
 ```
 
-The backend starts at `http://127.0.0.1:8000`. You should see:
+Start the backend in one terminal and the frontend in another.
+
+```powershell
+.\backend\.venv\Scripts\python.exe backend/run.py
+```
+
+```powershell
+npm.cmd run dev
+```
+
+Open `http://localhost:5173/`. The API health endpoint is `http://127.0.0.1:8000/api/health`. The Python application entry point initializes the FFmpeg path on Windows and enforces loopback binding. Stop each foreground server with Ctrl+C.
+
+Interactive API contracts are available at `http://127.0.0.1:8000/docs` while the backend runs.
+
+### Linux
+
+Native Fedora execution remains unverified. The corresponding commands are below. Install FFmpeg through the operating system's package manager before using audio.
+
+```sh
+python3 -m venv backend/.venv
+backend/.venv/bin/python -m pip install --upgrade pip setuptools
+backend/.venv/bin/python -m pip install -r backend/requirements.txt
+backend/.venv/bin/python -m spacy download en_core_web_sm
+test -f backend/.env || cp backend/.env.example backend/.env
+npm ci
+backend/.venv/bin/python backend/run.py
+```
+
+Run `npm run dev` in a second terminal.
+
+## Local AI configuration
+
+Install the optional manifest with the virtual environment's Python.
+
+```powershell
+.\backend\.venv\Scripts\python.exe -m pip install --no-cache-dir --build-constraint backend/constraints-build.txt -r backend/requirements-ai.txt
+```
+
+Prepare these snapshots explicitly from the repository root. On Linux, substitute `backend/.venv/bin/python` for the executable.
+
+```powershell
+.\backend\.venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-small-en-v1.5', revision='5c38ec7c405ec4b44b94cc5a9bb96e735b38267a')"
+.\backend\.venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download; snapshot_download('prajdabre/rotary-indictrans2-en-indic-dist-200M', revision='23249dd48107a6207a4ac1fba62789c884458f0f')"
+.\backend\.venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download; snapshot_download('prajdabre/rotary-indictrans2-indic-en-dist-200M', revision='00213ee82929050694b162123bb26a8dc177cdae')"
+.\backend\.venv\Scripts\python.exe -c "import whisper; whisper.load_model('base', device='cpu')"
+```
+
+Set the following in `backend/.env` and restart the backend.
+
+```dotenv
+EMBEDDING_PROVIDER=sentence_transformers
+TRANSLATION_PROVIDER=indictrans2
+AUDIO_PROVIDER=whisper
+```
+
+Hashing embeddings remain the default. Translation defaults to editable blank drafts, and audio transcription defaults to disabled. Weights stay in the user's Hugging Face and Whisper caches. IndicTrans2 permits only pinned checkpoints and requires reviewed custom model code and the retained local tokenizer for its Rotary architecture. Whisper checks cached model bytes before loading. Missing weights produce preparation instructions.
+
+Use pip 26.3 or a version supporting `--build-constraint` for the AI installation. The build constraint selects setuptools 84.1.0 because 84.2.1 produced a metadata-only Whisper wheel during clean Windows verification. Disabling the cache prevents reuse of that incomplete wheel. To repair an existing environment with that packaging failure, rebuild Whisper explicitly.
+
+```powershell
+.\backend\.venv\Scripts\python.exe -m pip install --no-cache-dir --force-reinstall --no-deps --build-constraint backend/constraints-build.txt openai-whisper==20250625
+```
+
+## Using the workspaces
+
+1. **ChangeLens** — Select original and revised files, choose comparison options, and compare. Review changes before downloading. Similarity measures normalized text sequence agreement.
+2. **Institutional RAG** — Add documents, name a collection, and ask a question. Check the evidence. Retrieval thresholds are heuristic and can miss evidence or retrieve unrelated passages.
+3. **IndicShield** — Choose categories, inspect findings, select values or enter manual terms, then redact and verify. Unselected findings remain. Invalid checksums still require review. Complex DOCX structures block original-format export. Extracted-text downloads cover supported extraction and can omit source structures.
+4. **IndicTranslate** — Choose languages and upload documents or paste text. Translate, review segments, save edits, and download. Tamil-to-Hindi uses English as a pivot. Oversized individual segments fail with a split instruction. Outputs carry no calibrated translation probability.
+5. **ForumNotes** — Transcribe audio or upload/paste a transcript. Correct recognition before generating minutes. Review decisions, owners, and dates, save edits, and download DOCX. Whisper provides timestamps without speaker diarization.
+
+## Production build
+
+```powershell
+npm.cmd ci
+npm.cmd run build
+$env:ENVIRONMENT = 'production'
+.\backend\.venv\Scripts\python.exe backend/run.py
+```
+
+FastAPI serves `dist/` and `/api` together at `http://127.0.0.1:8000/`. Linux uses `ENVIRONMENT=production backend/.venv/bin/python backend/run.py` after `npm ci` and `npm run build`.
+
+For a local preview, run the backend and `npm run preview` separately. Preview proxies `/api` to port 8000. If an older `.env` overrides `CORS_ORIGINS`, include `http://localhost:4173`. Vite exits if its configured port is occupied.
+
+## Tests
+
+Run from `backend/` using the installed environment.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m compileall -q app
+.\.venv\Scripts\python.exe -m pytest -v
+```
+
+Base installations can run the document/API regression set without optional AI packages.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_api.py tests/test_changelens.py tests/test_indicshield.py tests/test_security_and_regressions.py -v
+```
+
+The full suite requires cached AI weights, FFmpeg, and Windows speech synthesis for live audio fixtures. Live tests exercise actual inference. Some API failure-path tests use controlled provider doubles. Install pytest-cov and run `python -m pytest --cov=app --cov-branch --cov-report=term-missing` to measure coverage.
+
+Windows CPU verification with the corrected AI stack passed all 100 tests with zero skips or failures in 150.81 seconds. Statement coverage was 87.55%; branch coverage was 75.86%. Twelve warnings came from the pinned model's deprecated attention-mask API. The clean base suite passed 90 tests. Both environments passed `pip check`; pip-audit reported no known vulnerabilities (the source-pinned toolkit and spaCy model are unindexed and separately reviewed), and npm audit reported none. TypeScript and the production build passed.
+
+The 12-case retrieval fixture passed with both hashing and BGE embeddings. Edge exercised all five workspaces at 1440×900, 768×1024, and 390×844, plus keyboard upload and edit/save/download behavior. Axe found no WCAG A/AA violations in the tested empty and populated workspace states; this is not a full accessibility certification. These fixtures do not establish general translation, retrieval, transcription, or redaction accuracy. Native Fedora, CUDA inference, and OS-enforced offline isolation remain unverified.
+
+Measured CPU fixtures: 500 searchable PDF pages extracted in 0.78 seconds; 1.29 MB of text chunked and hashed into 1,667 vectors in 4.55 seconds. Four concurrent translation requests completed correctly in 2.53 seconds through the shared inference lock. The translation process peaked at 2,213 MB working set with both checkpoints loaded. These are observed workloads, not capacity guarantees.
+
+## Project structure
+
 ```text
-INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
-INFO:     Application startup complete.
+src/
+  App.tsx                 Navigation, landing page, workflow previews
+  api.ts                  Typed backend client
+  components/             Shared file queue and download helper
+  features/               Five workspace components
+  main.tsx, modules.ts, routing.ts
+  *.css                   Existing visual styles
+backend/
+  app/
+    main.py, config.py, utils.py
+    models/               API schemas
+    providers/            Local embeddings, translation, audio, answers
+    services/             Processing, storage, report generation
+  tests/                  API, security, document, and live tests
+  requirements.txt
+  requirements-ai.txt
+  constraints-build.txt    Verified Python build-backend constraint
+  .env.example
+  run.py
+LICENSE
+THIRD_PARTY_NOTICES.md
 ```
 
-#### Terminal 2: Frontend Setup & Dev Server
+## Privacy and limitations
 
-```powershell
-# 1. Navigate to the root folder of the project
-cd synora
+Originals, extracted text, detected values, indexes, and drafts persist locally. Protect workstation storage. Ordinary deletion is not secure erasure, and backups may retain data. The application has no user authentication or tenant separation. Host and Origin controls restrict browser access to supported localhost origins.
 
-# 2. Install Node dependencies
-npm install
+Size and archive limits reduce resource abuse, but extreme documents and OCR can still consume substantial CPU and memory. Automated redaction checks cover selected values and supported text, OCR, XML, and metadata. They cannot establish that a document contains no sensitive data. Visually inspect outputs before sharing, especially scans, handwriting, overlapping objects, and unsupported structures.
 
-# 3. Start the Vite development server
-npm run dev
-```
+Offline tests intercept Python socket/DNS calls and enforce cache flags. They do not enforce OS-level isolation for native libraries, subprocesses, or browser background traffic. Explicit initial downloads require network access. The application uses local processing providers.
 
-The frontend will report:
-```text
-  VITE v8.3.4  ready in 180 ms
+### AI dependency security status
 
-  ➜  Local:   http://localhost:5173/
-```
+The optional manifest pins Transformers 5.24.1 and Sentence Transformers 5.6.0. A local tokenizer and narrow model subclass adapt the pinned Rotary checkpoints to v5: tokenizer initialization, explicit target decoding, weight-tying metadata, and deterministic reconstruction of non-persistent rotary buffers. Generation retains eager attention without KV caching. Model identifiers and source revisions remain restricted; model code loads locally. The toolkit is pinned to the reviewed, unmerged [v5 compatibility fix](https://github.com/VarunGumma/IndicTransToolkit/pull/31).
 
-#### Open the Application
-Open your browser and navigate to:
-```text
-http://localhost:5173
-```
-Vite automatically proxies backend requests from `http://localhost:5173/api/*` to `http://127.0.0.1:8000/api/*`.
+The former nine scanner rows deduplicate to six Transformers advisories: X-CLIP conversion deserialization, Trainer RNG loading, attention-configuration code execution, LightGlue nested custom code, chat-template save path traversal, and generation-code download before consent. The selected release is outside their reported affected ranges. For the generation-code advisory, which does not name a patched release, the installed v5 implementation checks trust before caching the module. No advisory exclusions are used. The toolkit commit and official spaCy model wheel are not indexed by PyPI's advisory service and were reviewed separately. Keep caches under the workstation operator's control. See [upstream advisories](https://github.com/huggingface/transformers/security/advisories) and [third-party provenance](THIRD_PARTY_NOTICES.md).
 
-To stop either server, press `Ctrl + C` in its respective terminal window.
+## License
 
----
-
-### Linux / macOS (Bash / Zsh)
-
-#### Terminal 1: Backend
-```bash
-cd synora/backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-python3 run.py
-```
-
-#### Terminal 2: Frontend
-```bash
-cd synora
-npm install
-npm run dev
-```
-
----
-
-## 5. Model and Dependency Setup
-
-### 1. Institutional RAG
-* **Model**: Built-in `LocalEmbeddingProvider` using scikit-learn `HashingVectorizer(n_features=256)` and `LocalExtractiveLLMProvider`.
-* **Downloads**: Zero external weight downloads required. Fully operational immediately upon installing `requirements.txt`.
-* **Licensing**: Built on BSD-licensed scikit-learn and NumPy.
-
-### 2. IndicTranslate (AI4Bharat IndicTrans2)
-* **Model**: `ai4bharat/indictrans2-en-indic-dist-200M` (English to Indic) and `ai4bharat/indictrans2-indic-en-dist-200M` (Indic to English), or the full `1B` checkpoints.
-* **License**: MIT / CC-BY 4.0.
-* **Dependencies**:
-  ```powershell
-  pip install torch transformers sentencepiece accelerate
-  pip install git+https://github.com/VarunGumma/IndicTransToolkit.git
-  ```
-* **Weight Download**: The backend **never** auto-downloads weights on startup. Pre-download the weights to your HuggingFace cache using the Hugging Face CLI:
-  ```powershell
-  huggingface-cli download ai4bharat/indictrans2-en-indic-dist-200M
-  ```
-* **Configuration**: Set in `backend/.env`:
-  ```env
-  TRANSLATION_PROVIDER=indictrans2
-  INDICTRANS2_EN_INDIC_MODEL=ai4bharat/indictrans2-en-indic-dist-200M
-  ```
-* **Verification**: Run the smoke test:
-  ```powershell
-  pytest backend/tests/test_live_providers.py -k test_live_indictrans2_smoke_test
-  ```
-
-### 3. ForumNotes (OpenAI Whisper)
-* **Model**: OpenAI Whisper (`base`, `tiny`, `small`, `medium`, or `large-v3`).
-* **License**: MIT.
-* **Dependencies**:
-  ```powershell
-  pip install openai-whisper
-  ```
-* **Weight Download**: Whisper lazily downloads the model weights on the first transcription request to `~/.cache/whisper`. It does not download weights at server boot.
-* **Configuration**: Set in `backend/.env`:
-  ```env
-  AUDIO_PROVIDER=whisper
-  WHISPER_MODEL_SIZE=base
-  WHISPER_DEVICE=auto
-  ```
-* **Verification**: Ensure FFmpeg is on PATH and run:
-  ```powershell
-  pytest backend/tests/test_live_providers.py -k test_live_whisper_audio_smoke_test
-  ```
-
----
-
-## 6. How to Use Each Module
-
-### 01 — ChangeLens (Prototype)
-1. Select an earlier version and a revised version of a document (`.pdf`, `.docx`, `.txt` up to 20 MB).
-2. Click **Compare changes** to inspect the illustrative diff layout.
-3. A notification confirms that server-side automated comparison requires a configured comparison provider.
-
-### 02 — Institutional RAG
-1. In the workspace, enter a **Collection Title** (e.g. `Admissions Regulations 2026`).
-2. Upload one or more source documents (`.pdf`, `.docx`, `.txt`).
-3. Click **Create private collection**. The backend parses sections, computes 256-dimensional subword hash vectors, and stores them in SQLite.
-4. Type an institutional question into the query box and click **Ask collection**.
-5. The system returns the synthesized answer alongside clickable passage citations (document filename, page number, and section header).
-6. **No-Evidence Handling**: If the inquiry cannot be substantiated by the uploaded texts, the system returns `evidenceFound: false` with `"No sufficient evidence was found in the private collection to answer this question."` and zero citations.
-
-### 03 — IndicShield (Prototype)
-1. Upload a sensitive document (`.pdf`, `.docx`, `.txt`).
-2. Click **Inspect content** to review privacy risk markers.
-3. A notification confirms that server-side automated PII detection requires a configured security provider.
-
-### 04 — IndicTranslate
-1. Select the **Source Language** (English, Tamil, Hindi, Telugu, Kannada, Malayalam).
-2. Select the **Target Language** (Tamil, Hindi, Telugu, Kannada, Malayalam, Bengali, Marathi, English).
-   * *Note: The system rejects identical source and target selections or unsupported pairs.*
-3. Upload a document (`.docx` or `.txt`) or enter text in the editor.
-4. Click **Translate document** (or **Generate draft**).
-5. Review each segment side-by-side in the human-in-the-loop review table. Edit any translated segment directly in the text field.
-6. Click **Download translated document**.
-   * For DOCX files, headings, lists, tables, and pagination structures are preserved in the downloaded file (`<title>-<target>.docx`).
-   * For TXT files, original line breaks and paragraph spacing are retained.
-
-### 05 — ForumNotes
-1. Choose your input:
-   * **Audio**: Upload an audio file (`.mp3`, `.wav`, `.m4a` up to 200 MB).
-   * **Transcript**: Upload a pre-existing transcript (`.txt`, `.docx`, `.pdf`, `.vtt`, `.srt` up to 20 MB).
-2. For audio, click **Transcribe audio recording**. Whisper transcribes the recording locally, generating timestamped segments (`[MM:SS - MM:SS]`).
-3. **Review & Edit Transcript**: Inspect the timestamped dialogue in the editable textarea. Refine technical terms, speaker names, or dialogue.
-4. Click **Generate draft minutes** (or **Regenerate minutes from edited transcript**).
-5. The generated draft renders:
-   * **Title & Executive Summary**
-   * **Discussion Topics** (with timestamps)
-   * **Formal Decisions Table** (with status: `agreed` or `pending`)
-   * **Action Items Table** (with task, owner, deadline, and uncertainty status)
-   * **Reviewable Uncertainties Box**
-6. **Action-Owner Extraction**:
-   * Recognizes speaker commitments following the pattern: `Speaker, I will [action] by [deadline]` (e.g., `Maya, I will send the room layout by Friday.`).
-   * *Limitation*: Whisper does not perform speaker diarization. Names are assigned as owners only when explicitly identified before a commitment; otherwise, owners are left blank for human review.
-7. Click **Save draft edits** to persist changes to SQLite.
-8. Switch to the **Saved Drafts** tab to browse past meetings, view metrics (topics, decisions, action items), and click **Reopen & Edit** on any draft.
-9. Click **⬇ Download formatted DOCX** to export an institutional record with tables, badges, and 1-inch margins.
-
----
-
-## 7. Configuration
-
-All configuration is loaded from environment variables and managed in `backend/.env`. A complete template is provided in `backend/.env.example`.
-
-| Variable | Default Value | Description |
-| :--- | :--- | :--- |
-| `HOST` | `127.0.0.1` | Local IP address for the FastAPI backend |
-| `PORT` | `8000` | Port for the FastAPI backend service |
-| `ENVIRONMENT` | `development` | Deployment environment mode |
-| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Allowed frontend origins (comma-separated) |
-| `UPLOAD_DIR` | `./data/uploads` | Path to private uploaded file directory |
-| `DATABASE_PATH` | `./data/synora.db` | Path to the SQLite database file |
-| `MAX_DOC_SIZE_MB` | `20` | Maximum allowed document size (in MB) |
-| `MAX_AUDIO_SIZE_MB` | `200` | Maximum allowed audio recording size (in MB) |
-| `EMBEDDING_PROVIDER` | `local` | Vector provider: `local` (offline Scikit-Learn hashing) |
-| `LLM_PROVIDER` | `local` | Synthesizer: `local` (offline extractive synthesizer) or `openai` |
-| `TRANSLATION_PROVIDER` | `local` | Translation engine: `local` (manual review), `indictrans2`, or `none` |
-| `AUDIO_PROVIDER` | `none` | Audio engine: `whisper` (local Whisper STT) or `none` |
-| `INDICTRANS2_EN_INDIC_MODEL` | `ai4bharat/indictrans2-en-indic-dist-200M` | Hugging Face model checkpoint for En $\rightarrow$ Indic |
-| `INDICTRANS2_INDIC_EN_MODEL` | `ai4bharat/indictrans2-indic-en-dist-200M` | Hugging Face model checkpoint for Indic $\rightarrow$ En |
-| `WHISPER_MODEL_SIZE` | `base` | Whisper model: `tiny`, `base`, `small`, `medium`, `large-v3` |
-| `WHISPER_DEVICE` | `auto` | Whisper device: `auto` (detects CUDA, falls back to CPU), `cuda`, `cpu` |
-| `MAX_AUDIO_MINUTES` | `180` | Maximum audio duration in minutes (default 3 hours) |
-
-> **Important**: Never commit `backend/.env` to source control. It is ignored by `.gitignore`.
-
----
-
-## 8. Data, Privacy, and Persistence
-
-### Storage Locations
-* **SQLite Database**: `backend/data/synora.db`
-  Stores collection metadata, vector chunk representations, translation jobs, and meeting draft revisions.
-* **Uploaded Files**: `backend/data/uploads/`
-  Uploaded files are assigned UUID filenames and stored privately on disk. Files are never served as public web assets.
-* **Model Cache**:
-  * HuggingFace models: `~/.cache/huggingface/hub/`
-  * Whisper models: `~/.cache/whisper/`
-
-### Privacy and Isolation
-* All processing occurs within the user's local operating environment.
-* Data from one collection or meeting is isolated and never leaks into other jobs.
-* No data is transmitted externally unless an optional third-party API key (such as OpenAI) is explicitly configured.
-
-### Backup Instructions
-To back up all collections, translation jobs, and saved meeting minutes:
-1. Make a copy of `backend/data/synora.db`.
-2. Make a copy of `backend/data/uploads/`.
-3. To restore on a new machine, place these files in the corresponding `backend/data/` directory before starting the backend. Never overwrite a database without keeping a backup.
-
----
-
-## 9. Tests and Production Build
-
-### Automated Test Suites
-
-The backend test suite verifies upload validation, magic bytes verification, empty/corrupt file rejection, audio formats, Whisper setup handling, timestamped parsing, minutes regeneration, saved draft reopening, DOCX layouts, and rejection of unsupported cloud providers.
-
-#### Run Backend API & Unit Tests:
-```powershell
-# From the project root (using the backend virtualenv):
-.\backend\.venv\Scripts\python -m pytest backend/tests/test_api.py -v
-```
-*Result: **44 passed** in ~18s.*
-
-#### Run Live Model Smoke Tests:
-Exercises real local IndicTrans2 translation and Whisper audio transcription when models and FFmpeg are present:
-```powershell
-.\backend\.venv\Scripts\python -m pytest backend/tests/test_live_providers.py -v
-```
-*Result: **2 passed** in ~7s.*
-
-### Frontend Production Build
-
-Verifies TypeScript type safety, module bundling, and CSS asset generation:
-```powershell
-npm run build
-```
-*Result: `tsc -b && vite build` completes in ~120ms with **0 errors**, outputting production assets into `dist/`.*
-
----
-
-## 10. Troubleshooting
-
-### 1. `502 Bad Gateway` in Browser
-* **Cause**: The Vite frontend cannot reach the FastAPI backend at `http://127.0.0.1:8000`.
-* **Fix**: Ensure Terminal 1 is running `python run.py`. Verify backend liveness by visiting `http://127.0.0.1:8000/api/health` directly in your browser.
-
-### 2. `ModuleNotFoundError: No module named 'app'`
-* **Cause**: Running Python from outside the `backend` folder or with an inactive virtual environment.
-* **Fix**: Navigate to `synora/backend`, activate `.venv` (`.\.venv\Scripts\Activate.ps1` on Windows or `source .venv/bin/activate` on Linux/macOS), and execute `python run.py`.
-
-### 3. `Whisper speech-to-text requires 'ffmpeg' installed on system PATH`
-* **Cause**: FFmpeg is not installed or the current terminal session has not refreshed its environment variables.
-* **Fix**: Run `winget install Gyan.FFmpeg` on Windows (or `sudo apt install ffmpeg` on Linux). Close and reopen all PowerShell windows, then verify with `ffmpeg -version`.
-
-### 4. `IndicTrans2 model weights for '...' are not present in local HuggingFace cache`
-* **Cause**: `TRANSLATION_PROVIDER=indictrans2` was set without downloading model weights.
-* **Fix**: Run `huggingface-cli download ai4bharat/indictrans2-en-indic-dist-200M` or switch back to `TRANSLATION_PROVIDER=local` in `backend/.env`.
-
-### 5. `CUDA out of memory` / Memory Error during Transcription
-* **Cause**: The selected Whisper model size exceeds available GPU VRAM.
-* **Fix**: In `backend/.env`, set `WHISPER_MODEL_SIZE=tiny` or force CPU execution with `WHISPER_DEVICE=cpu`.
-
-### 6. Port Conflicts (`Address already in use: 8000` or `5173`)
-* **Fix**:
-  * For backend: Change `PORT=8001` in `backend/.env` and update the proxy target in `vite.config.ts`.
-  * For frontend: Vite automatically offers the next available port (e.g. `5174`).
-
----
-
-## 11. Repository Hygiene and Contribution Handoff
-
-### Git Exclusions (`.gitignore`)
-The repository explicitly ignores local development artifacts, dependencies, and private data:
-* `node_modules/` and `dist/`
-* `backend/.venv/`
-* `backend/.env`
-* `backend/data/synora.db` and SQLite journal files
-* `backend/data/uploads/*` (except `.gitkeep`)
-* `__pycache__/` and `*.pyc`
-* `.pytest_cache/`
-
-### Contribution Checklist
-* When sharing or contributing to this repository, ensure `.env`, SQLite databases, audio files, and user documents are not committed.
-* Run `npm run build` and `pytest backend/tests/test_api.py` before submitting changes to ensure all automated checks pass.
+SYNORA is licensed under GNU AGPL-3.0 with repository-owner authorization. Include the license, notices, and corresponding source when distributing the application, and meet network-source requirements for modified deployments. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). Models and dependencies retain their own terms. Redacted PDFs retain PyMuPDF producer attribution.

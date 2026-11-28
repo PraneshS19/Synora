@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.storage import storage_service
 
-client = TestClient(app)
+client = TestClient(app, base_url="http://127.0.0.1:8000")
 
 def test_health_check():
     response = client.get("/api/health")
@@ -266,7 +266,7 @@ def test_indic_translate_configured_model_path(monkeypatch):
     assert re.search(r"[\u0B80-\u0BFF]", seg["translated"]), "Must contain genuine Tamil script"
     # Must be marked unreviewed (requiring human review, never automatically approved)
     assert seg["reviewFlag"] == "unreviewed"
-    assert seg["confidence"] > 0
+    assert seg["confidence"] is None  # No fabricated probability for neural output.
 
     # User can approve or edit the machine draft
     approve_res = client.put(

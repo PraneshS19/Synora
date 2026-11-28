@@ -7,6 +7,14 @@ export type UploadedFile = {
   module?: string
 }
 
+export type HealthResponse = {
+  status: string
+  version: string
+  modules: string[]
+  providers: Record<string, string>
+  capabilities?: Record<string, boolean>
+}
+
 export type Collection = {
   id: string
   name: string
@@ -33,12 +41,130 @@ export type QuestionResponse = {
   providerUsed?: string
 }
 
+export type DiffToken = {
+  type: 'equal' | 'added' | 'removed'
+  text: string
+}
+
+export type ChangeItem = {
+  id: string
+  changeType: 'unchanged' | 'added' | 'removed' | 'modified' | 'moved'
+  originalText?: string | null
+  revisedText?: string | null
+  originalLocation?: string | null
+  revisedLocation?: string | null
+  blockType: string
+  tokens: DiffToken[]
+  similarity: number
+}
+
+export type ChangeSummary = {
+  totalBlocksOriginal: number
+  totalBlocksRevised: number
+  unchangedCount: number
+  addedCount: number
+  removedCount: number
+  modifiedCount: number
+  movedCount: number
+  wordsAdded: number
+  wordsRemoved: number
+  similarityPercent: number
+}
+
+export type ChangeJob = {
+  id: string
+  status: 'completed' | 'failed'
+  originalFileId: string
+  revisedFileId: string
+  originalFileName: string
+  revisedFileName: string
+  ignoreWhitespace: boolean
+  detectMoves: boolean
+  summary?: ChangeSummary | null
+  items: ChangeItem[]
+  limitations: string[]
+  error?: string
+  createdAt?: string
+}
+
+export type CustomPatternRule = {
+  name: string
+  pattern: string
+  riskLevel?: 'high' | 'medium' | 'low'
+}
+
+export type ShieldFinding = {
+  id: string
+  category: string
+  categoryLabel: string
+  maskedPreview: string
+  contextSnippet: string
+  location: string
+  page?: number | null
+  blockIndex: number
+  startOffset: number
+  endOffset: number
+  detectionMethod: string
+  validationStatus: string
+  riskLevel: 'high' | 'medium' | 'low'
+  selected: boolean
+  note?: string | null
+}
+
+export type ShieldCategorySummary = {
+  category: string
+  label: string
+  count: number
+  highRiskCount: number
+}
+
+export type ShieldVerificationReport = {
+  passed: boolean
+  selectedCount: number
+  redactedCount: number
+  unmappedCount: number
+  residualSelectedMatches: string[]
+  residualPatternDetections: number
+  metadataCleared: boolean
+  outputFormat: string
+  warnings: string[]
+  summary: string
+}
+
+export type ShieldJob = {
+  id: string
+  status: 'scanned' | 'redacted' | 'failed'
+  fileId: string
+  fileName: string
+  fileExt: string
+  findings: ShieldFinding[]
+  categorySummary: ShieldCategorySummary[]
+  totalFindings: number
+  nerActive: boolean
+  nerProvider: string
+  ocrUsed: boolean
+  ocrProvider: string
+  unsupportedStructures: string[]
+  limitations: string[]
+  redactionApplied: boolean
+  redactedAvailable: boolean
+  sanitizedTxtAvailable: boolean
+  verification?: ShieldVerificationReport | null
+  error?: string
+  createdAt?: string
+}
+
+export type ShieldRedactResponse = {
+  job: ShieldJob
+  verification: ShieldVerificationReport
+}
+
 export type TranslationSegment = {
   id: string
   source: string
   translated: string
   reviewFlag: 'unreviewed' | 'approved' | 'edited' | 'no_model'
-  confidence: number
+  confidence: number | null
   blockType?: string
   blockLevel?: number
   styleName?: string
@@ -116,7 +242,7 @@ const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '')
 async function safeFetch(url: string, options?: RequestInit): Promise<Response> {
   try {
     return await fetch(url, options)
-  } catch (err: any) {
+  } catch {
     throw new Error(
       `Unable to reach the backend API. Please ensure the FastAPI backend is running on http://127.0.0.1:8000 (open a separate PowerShell window and run 'python run.py' inside the backend directory).`
     )
@@ -143,9 +269,26 @@ async function handleResponse<T>(res: Response): Promise<T> {
   return res.json()
 }
 
-export async function checkBackendHealth(): Promise<{ status: string; modules: string[] }> {
+async function downloadBlobFromEndpoint(url: string, fallbackFilename: string): Promise<{ blob: Blob; filename: string }> {
+  const res = await safeFetch(url)
+  if (!res.ok) {
+    let message = `Download failed with status ${res.status}`
+    try {
+      const errData = await res.json()
+      if (errData?.detail) message = typeof errData.detail === 'string' ? errData.detail : JSON.stringify(errData.detail)
+    } catch {}
+    throw new Error(message)
+  }
+  const blob = await res.blob()
+  const contentDisposition = res.headers.get('Content-Disposition') || ''
+  const match = contentDisposition.match(/filename="([^"]+)"/)
+  const filename = match ? match[1] : fallbackFilename
+  return { blob, filename }
+}
+
+export async function checkBackendHealth(): Promise<HealthResponse> {
   const res = await safeFetch(`${API_BASE}/health`)
-  return handleResponse(res)
+  return handleResponse<HealthResponse>(res)
 }
 
 export async function uploadFiles(files: File[], moduleName: string): Promise<UploadedFile[]> {
@@ -162,6 +305,48 @@ export async function uploadFiles(files: File[], moduleName: string): Promise<Up
   const data = await handleResponse<{ files: UploadedFile[] }>(res)
   return data.files
 }
+
+// ==========================================
+// Tool 1: ChangeLens API
+// ==========================================
+
+export async function compareDocuments(params: {
+  originalFileId: string
+  revisedFileId: string
+  ignoreWhitespace?: boolean
+  detectMoves?: boolean
+}): Promise<ChangeJob> {
+  const res = await safeFetch(`${API_BASE}/change/compare`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  })
+  return handleResponse<ChangeJob>(res)
+}
+
+export async function getChangeJob(jobId: string): Promise<ChangeJob> {
+  const res = await safeFetch(`${API_BASE}/change/jobs/${jobId}`)
+  return handleResponse<ChangeJob>(res)
+}
+
+export async function downloadChangeReport(
+  jobId: string,
+  format: 'docx' | 'json' | 'txt' = 'docx'
+): Promise<{ blob: Blob; filename: string }> {
+  return downloadBlobFromEndpoint(
+    `${API_BASE}/change/jobs/${jobId}/download?format=${format}`,
+    `changelens-report-${jobId}.${format}`
+  )
+}
+
+export async function deleteChangeJob(jobId: string): Promise<void> {
+  const res = await safeFetch(`${API_BASE}/change/jobs/${jobId}`, { method: 'DELETE' })
+  await handleResponse(res)
+}
+
+// ==========================================
+// Tool 2: Institutional RAG API
+// ==========================================
 
 export async function createCollection(name: string, fileIds: string[]): Promise<Collection> {
   const res = await safeFetch(`${API_BASE}/rag/collections`, {
@@ -180,6 +365,69 @@ export async function askQuestion(collectionId: string, question: string): Promi
   })
   return handleResponse<QuestionResponse>(res)
 }
+
+// ==========================================
+// Tool 3: IndicShield API
+// ==========================================
+
+export async function scanShieldDocument(params: {
+  fileId: string
+  categories?: string[]
+  customPatterns?: CustomPatternRule[]
+}): Promise<ShieldJob> {
+  const res = await safeFetch(`${API_BASE}/shield/scan`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  })
+  return handleResponse<ShieldJob>(res)
+}
+
+export async function getShieldJob(jobId: string): Promise<ShieldJob> {
+  const res = await safeFetch(`${API_BASE}/shield/jobs/${jobId}`)
+  return handleResponse<ShieldJob>(res)
+}
+
+export async function redactShieldJob(
+  jobId: string,
+  params: {
+    selectedFindingIds: string[]
+    manualTerms?: string[]
+    outputFormat?: 'auto' | 'txt'
+  }
+): Promise<ShieldRedactResponse> {
+  const res = await safeFetch(`${API_BASE}/shield/jobs/${jobId}/redact`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  })
+  return handleResponse<ShieldRedactResponse>(res)
+}
+
+export async function getShieldVerification(jobId: string): Promise<ShieldVerificationReport> {
+  const res = await safeFetch(`${API_BASE}/shield/jobs/${jobId}/verification`)
+  return handleResponse<ShieldVerificationReport>(res)
+}
+
+export async function downloadShieldOutput(
+  jobId: string,
+  kind: 'redacted' | 'sanitized_txt' | 'report' = 'redacted'
+): Promise<{ blob: Blob; filename: string }> {
+  const fallbackExt = kind === 'report' ? 'json' : kind === 'sanitized_txt' ? 'txt' : 'bin'
+  return downloadBlobFromEndpoint(
+    `${API_BASE}/shield/jobs/${jobId}/download?kind=${kind}`,
+    `indicshield-${kind}-${jobId}.${fallbackExt}`
+  )
+}
+
+export async function deleteShieldJob(jobId: string): Promise<void> {
+  const res = await safeFetch(`${API_BASE}/shield/jobs/${jobId}`, { method: 'DELETE' })
+  await handleResponse(res)
+}
+
+// ==========================================
+// Tool 4: IndicTranslate API
+// ==========================================
 
 export async function createTranslationJob(params: {
   fileIds?: string[]
@@ -213,6 +461,17 @@ export async function updateTranslationSegment(
   })
   return handleResponse<TranslationJob>(res)
 }
+
+export async function downloadTranslatedDocument(jobId: string, format: string = 'auto'): Promise<{ blob: Blob; filename: string }> {
+  return downloadBlobFromEndpoint(
+    `${API_BASE}/translate/jobs/${jobId}/download?format=${format}`,
+    `translation-${jobId}.txt`
+  )
+}
+
+// ==========================================
+// Tool 5: ForumNotes API
+// ==========================================
 
 export async function transcribeMeetingAudio(audioFileId: string): Promise<TranscribeAudioResponse> {
   const res = await safeFetch(`${API_BASE}/meetings/transcribe`, {
@@ -258,20 +517,10 @@ export async function listMeetingJobs(): Promise<MeetingJob[]> {
 }
 
 export async function downloadMeetingDocx(jobId: string): Promise<{ blob: Blob; filename: string }> {
-  const res = await safeFetch(`${API_BASE}/meetings/jobs/${jobId}/download`)
-  if (!res.ok) {
-    let message = `Download failed with status ${res.status}`
-    try {
-      const errData = await res.json()
-      if (errData?.detail) message = errData.detail
-    } catch {}
-    throw new Error(message)
-  }
-  const blob = await res.blob()
-  const contentDisposition = res.headers.get('Content-Disposition') || ''
-  const match = contentDisposition.match(/filename="([^"]+)"/)
-  const filename = match ? match[1] : `meeting-minutes-${jobId}.docx`
-  return { blob, filename }
+  return downloadBlobFromEndpoint(
+    `${API_BASE}/meetings/jobs/${jobId}/download`,
+    `meeting-minutes-${jobId}.docx`
+  )
 }
 
 export async function updateMeetingDraft(jobId: string, draft: MeetingDraft): Promise<MeetingJob> {
@@ -282,21 +531,3 @@ export async function updateMeetingDraft(jobId: string, draft: MeetingDraft): Pr
   })
   return handleResponse<MeetingJob>(res)
 }
-
-export async function downloadTranslatedDocument(jobId: string, format: string = 'auto'): Promise<{ blob: Blob; filename: string }> {
-  const res = await safeFetch(`${API_BASE}/translate/jobs/${jobId}/download?format=${format}`)
-  if (!res.ok) {
-    let message = `Download failed with status ${res.status}`
-    try {
-      const errData = await res.json()
-      if (errData?.detail) message = errData.detail
-    } catch {}
-    throw new Error(message)
-  }
-  const blob = await res.blob()
-  const contentDisposition = res.headers.get('Content-Disposition') || ''
-  const match = contentDisposition.match(/filename="([^"]+)"/)
-  const filename = match ? match[1] : `translation-${jobId}.txt`
-  return { blob, filename }
-}
-

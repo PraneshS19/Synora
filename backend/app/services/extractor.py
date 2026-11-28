@@ -129,14 +129,44 @@ class DocumentExtractor:
     @staticmethod
     def _extract_pdf(file_path: Path) -> list[DocumentPassage]:
         from pypdf import PdfReader
+        from app.config import settings
+
         passages: list[DocumentPassage] = []
         try:
             reader = PdfReader(str(file_path))
+            if reader.is_encrypted:
+                raise RuntimeError(
+                    f"PDF '{file_path.name}' is password-protected or encrypted and cannot be processed."
+                )
+            num_pages = len(reader.pages)
+            if num_pages > settings.MAX_PDF_PAGES:
+                raise RuntimeError(
+                    f"PDF '{file_path.name}' has {num_pages} pages, exceeding the limit of {settings.MAX_PDF_PAGES} pages."
+                )
             for page_idx, page in enumerate(reader.pages, start=1):
                 text = page.extract_text() or ""
                 cleaned = text.strip()
                 if cleaned:
                     passages.append(DocumentPassage(text=cleaned, page=page_idx, section=f"Page {page_idx}"))
+
+            # Fallback to PyMuPDF text extraction if pypdf missed text streams
+            if not passages:
+                try:
+                    import pymupdf
+                    with pymupdf.open(str(file_path)) as doc:
+                        if doc.needs_pass:
+                            raise RuntimeError(
+                                f"PDF '{file_path.name}' is password-protected or encrypted and cannot be processed."
+                            )
+                        for page_idx, page in enumerate(doc, start=1):
+                            cleaned = (page.get_text("text") or "").strip()
+                            if cleaned:
+                                passages.append(DocumentPassage(text=cleaned, page=page_idx, section=f"Page {page_idx}"))
+                except RuntimeError:
+                    raise
+                except Exception:
+                    pass
+
             if not passages:
                 raise RuntimeError(
                     f"No readable text could be extracted from PDF '{file_path.name}'. "
@@ -145,6 +175,11 @@ class DocumentExtractor:
         except RuntimeError:
             raise
         except Exception as e:
+            err_lower = str(e).lower()
+            if "cryptography" in err_lower or "aes" in err_lower or "encrypt" in err_lower or "password" in err_lower:
+                raise RuntimeError(
+                    f"PDF '{file_path.name}' is password-protected or encrypted and cannot be processed."
+                )
             raise RuntimeError(f"Failed to extract PDF contents from '{file_path.name}': {e}")
         return passages
 
