@@ -92,15 +92,16 @@ class IndicTrans2Provider(TranslationProvider):
                 return _INDICTRANS2_CACHE[model_repo]
 
             import torch
-            from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+            from app.providers.indictrans_compat import load_rotary_model
+            from app.providers.indictrans_tokenizer import IndicTransTokenizer
 
             device = "cuda" if torch.cuda.is_available() else "cpu"
-            options = dict(revision=revision, code_revision=revision, trust_remote_code=True, local_files_only=True)
             try:
-                tokenizer = AutoTokenizer.from_pretrained(model_repo, **options)
-                model = AutoModelForSeq2SeqLM.from_pretrained(
-                    model_repo, dtype=torch.float16 if device == "cuda" else torch.float32,
-                    attn_implementation="eager", **options,
+                tokenizer = IndicTransTokenizer.from_pretrained(
+                    model_repo, revision=revision, local_files_only=True,
+                )
+                model = load_rotary_model(
+                    model_repo, revision, dtype=torch.float16 if device == "cuda" else torch.float32,
                 )
             except OSError as exc:
                 raise RuntimeError(
@@ -142,11 +143,14 @@ class IndicTrans2Provider(TranslationProvider):
     ) -> list[str]:
         import torch
 
-        tokenizer, model, device, ip = bundle
+        tokenizer, model, device, processor = bundle
         results: list[str] = []
 
         for start in range(0, len(segments), batch_size):
             chunk = segments[start : start + batch_size]
+            # The toolkit queues number/URL placeholders during preprocessing.
+            # A failed tokenization or generation must not contaminate later calls.
+            ip = type(processor)(inference=True)
             batch = ip.preprocess_batch(list(chunk), src_lang=src_code, tgt_lang=tgt_code)
             inputs = tokenizer(
                 batch,
@@ -166,12 +170,11 @@ class IndicTrans2Provider(TranslationProvider):
                     num_return_sequences=1,
                 )
 
-            with tokenizer.as_target_tokenizer():
-                decoded = tokenizer.batch_decode(
-                    generated,
-                    skip_special_tokens=True,
-                    clean_up_tokenization_spaces=True,
-                )
+            decoded = tokenizer.batch_decode(
+                generated,
+                skip_special_tokens=True,
+                clean_up_tokenization_spaces=True,
+            )
 
             translations = ip.postprocess_batch(decoded, lang=tgt_code)
             if len(translations) != len(chunk):

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   uploadFiles,
   createTranslationJob,
@@ -18,6 +18,10 @@ export function TranslateWorkspace() {
   const [job, setJob] = useState<TranslationJob | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [isDownloading, setIsDownloading] = useState(false)
+  const [pendingSaves, setPendingSaves] = useState(0)
+  const [failedSaveCount, setFailedSaveCount] = useState(0)
+  const failedSaves = useRef(new Set<string>())
+  const saveQueue = useRef<Promise<void>>(Promise.resolve())
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -26,6 +30,8 @@ export function TranslateWorkspace() {
     setIsDownloading(true)
     setError(null)
     try {
+      await saveQueue.current
+      if (failedSaves.current.size > 0) throw new Error('Save the affected segments before downloading.')
       const { blob, filename } = await downloadTranslatedDocument(job.id)
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -55,6 +61,8 @@ export function TranslateWorkspace() {
 
     setError(null)
     setIsLoading(true)
+    failedSaves.current.clear()
+    setFailedSaveCount(0)
     setStatusMessage('Uploading and extracting source content...')
 
     try {
@@ -97,18 +105,31 @@ export function TranslateWorkspace() {
     }
   }
 
-  const handleSegmentEdit = async (
+  const handleSegmentEdit = (
     segmentId: string,
     newText: string,
     reviewFlag: 'unreviewed' | 'approved' | 'edited' | 'no_model'
   ) => {
     if (!job) return
-    try {
-      const updated = await updateTranslationSegment(job.id, segmentId, newText, reviewFlag)
-      setJob(updated)
-    } catch (err: any) {
+    const jobId = job.id
+    setPendingSaves((count) => count + 1)
+    setJob((current) => current?.id === jobId ? {
+      ...current,
+      segments: current.segments.map((segment) => segment.id === segmentId
+        ? { ...segment, reviewFlag } : segment),
+    } : current)
+    // Preserve request order, and never replace other unsaved segment edits
+    // with the complete (possibly older) job returned by an autosave.
+    saveQueue.current = saveQueue.current.then(async () => {
+      await updateTranslationSegment(jobId, segmentId, newText, reviewFlag)
+      failedSaves.current.delete(segmentId)
+    }).catch((err: Error) => {
+      failedSaves.current.add(segmentId)
       setError(`Failed to save edit: ${err.message}`)
-    }
+    }).finally(() => {
+      setFailedSaveCount(failedSaves.current.size)
+      setPendingSaves((count) => count - 1)
+    })
   }
 
   return (
@@ -173,7 +194,7 @@ export function TranslateWorkspace() {
       )}
       <button
         className="button primary"
-        disabled={(!translateFiles.length && !sourceText.trim()) || isLoading}
+        disabled={(!translateFiles.length && !sourceText.trim()) || isLoading || isDownloading || pendingSaves > 0}
         onClick={handleTranslate}
       >
         {isLoading ? 'Translating…' : 'Extract and translate'}
@@ -190,7 +211,7 @@ export function TranslateWorkspace() {
               {job.limitations?.[0] || 'Machine translation draft. Human review required before institutional publication.'}
             </div>
             <div className="segment-list">
-              {job.segments.map((seg) => {
+              {job.segments.map((seg, segmentIndex) => {
                 const isNoModel = seg.reviewFlag === 'no_model' || !seg.translated?.trim()
                 const tagLabel = isNoModel
                   ? 'No translation model configured'
@@ -222,6 +243,7 @@ export function TranslateWorkspace() {
                         <small style={{ color: 'var(--muted)' }}>Draft ({job.targetLanguage})</small>
                         <button
                           type="button"
+                          disabled={isDownloading}
                           className={`review-tag ${isNoModel ? 'no-model' : seg.reviewFlag}`}
                           title={isNoModel ? 'Translation model is not configured. Type draft manually.' : 'Click to toggle status'}
                           onClick={() => {
@@ -235,6 +257,8 @@ export function TranslateWorkspace() {
                       </div>
                       <textarea
                         className="segment-textarea"
+                        disabled={isDownloading}
+                        aria-label={`Translation segment ${segmentIndex + 1}, ${job.targetLanguage}`}
                         value={seg.translated}
                         placeholder={
                           isNoModel
@@ -265,9 +289,10 @@ export function TranslateWorkspace() {
           <p style={{ color: 'var(--sub)', fontSize: '13px', marginBottom: '12px' }}>
             The downloaded file will contain your latest edits. For PDF inputs, download produces a DOCX file (PDF visual layout cannot be reproduced from translated text).
           </p>
+          {failedSaveCount > 0 && <p role="alert">Some edits could not be saved. Focus and leave each affected segment to retry before downloading.</p>}
           <button
             className="button secondary"
-            disabled={isDownloading}
+            disabled={isDownloading || failedSaveCount > 0}
             onClick={handleDownload}
           >
             {isDownloading ? 'Preparing download…' : '⬇ Download translated document'}

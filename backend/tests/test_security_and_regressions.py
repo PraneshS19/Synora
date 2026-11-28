@@ -8,6 +8,50 @@ from app.main import app
 client = TestClient(app, base_url="http://127.0.0.1:8000")
 
 
+@pytest.mark.parametrize("text", ["पता: 42 गांधी नगर", "முகவரி: 42 காந்தி நகர்", "Address: . 42 Gandhi Nagar"])
+def test_address_detection_has_exact_spans_without_name_category(text, monkeypatch):
+    from app.config import settings
+    from app.services.shield_detector import HybridPIIDetector
+
+    monkeypatch.setattr(settings, "SHIELD_NER_PROVIDER", "none")
+    detections, _, _ = HybridPIIDetector().detect(
+        [{"text": text, "location": "Paragraph 1"}], categories=["ADDRESS"],
+    )
+    assert len(detections) == 1
+    assert detections[0].category == "ADDRESS"
+    assert text[detections[0].start_offset:detections[0].end_offset] == detections[0].raw_value
+
+
+@pytest.mark.parametrize("pattern, text, expected", [
+    (r"(optional)?(ID-\d+)", "ID-123", "ID-123"),
+    (r"(\s+ID-\d+\s+)", "prefix  ID-123  suffix", "ID-123"),
+])
+def test_custom_detection_preserves_trimmed_span_and_optional_group(pattern, text, expected):
+    from app.models.schemas import CustomPatternRule
+    from app.services.shield_detector import HybridPIIDetector
+
+    detections, _, _ = HybridPIIDetector().detect(
+        [{"text": text, "location": "Paragraph 1"}], categories=["CUSTOM_PATTERN"],
+        custom_patterns=[CustomPatternRule(name="Identifier", pattern=pattern)],
+    )
+    assert len(detections) == 1
+    assert detections[0].raw_value == expected
+    assert text[detections[0].start_offset:detections[0].end_offset] == expected
+
+
+def test_translation_download_rejects_unsupported_format(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "TRANSLATION_PROVIDER", "local")
+    job = client.post("/api/translate/jobs", json={
+        "sourceText": "The academic council approved the policy.",
+        "sourceLanguage": "English", "targetLanguage": "Tamil",
+    }).json()
+    response = client.get(f"/api/translate/jobs/{job['id']}/download?format=html")
+    assert response.status_code == 400
+    assert "Unsupported export format" in response.json()["detail"]
+
+
 def test_concurrent_translation_edits_preserve_every_segment(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from app.config import settings

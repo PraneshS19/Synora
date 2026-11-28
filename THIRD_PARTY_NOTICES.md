@@ -11,7 +11,7 @@ SYNORA uses the AGPL-3.0 distribution path for [PyMuPDF](https://github.com/pymu
 
 ## 2. Python Runtime Packages (`backend/requirements.txt` & `backend/requirements-ai.txt`)
 
-Verified against installed package metadata in `backend/.venv`:
+Versions recorded from the clean release verification environment; the dependency manifests define installation requirements:
 
 | Package | Verified Version | Declared License | Role in SYNORA |
 | :--- | :--- | :--- | :--- |
@@ -33,11 +33,11 @@ Verified against installed package metadata in `backend/.venv`:
 | `numpy` | `2.4.6` | BSD-3-Clause / multi-permissive | Vector math |
 | `httpx` | `0.29.0` | BSD-3-Clause | HTTP transport for API regression tests |
 | `torch` *(optional AI)* | `2.15.0` | BSD-3-Clause / Apache-2.0 / multi-permissive | Tensor runtime for IndicTrans2, BGE, Whisper |
-| `transformers` *(optional AI)* | `4.57.6` | Apache-2.0 | Seq2Seq model loading for IndicTrans2 |
-| `huggingface-hub` *(optional AI)* | `0.36.2` | Apache-2.0 | Explicit local cache snapshots |
+| `transformers` *(optional AI)* | `5.24.1` | Apache-2.0 | Seq2Seq model loading for IndicTrans2 |
+| `huggingface-hub` *(optional AI)* | `2.5.0` | Apache-2.0 | Explicit local cache snapshots |
 | `sentence-transformers` *(optional AI)* | `5.6.0` | Apache-2.0 | Optional semantic embedding loader |
 | `openai-whisper` *(optional AI)* | `20250625` | MIT | Local offline speech-to-text |
-| `indictranstoolkit` *(optional AI)* | `1.1.1` | MIT | Script pre/post-processing for IndicTrans2 |
+| `indictranstoolkit` *(optional AI)* | `1.1.2` | MIT | Script pre/post-processing for IndicTrans2; reviewed PR #31 commit `67d40bc3f7167565597b120fce1e46ba6cefb18d` |
 
 ---
 
@@ -56,3 +56,31 @@ Verified against installed package metadata in `backend/.venv`:
 ## 4. External System Binary Notice
 
 * **FFmpeg** runs as an external process for upload checks and ForumNotes decoding. Its license depends on the installed binary build. SYNORA uses the workstation installation.
+
+## 5. Retained IndicTrans2 Code
+
+`backend/app/providers/indictrans_tokenizer.py` adapts the tokenizer from [Prajwal Dabre's Rotary IndicTrans2 checkpoint](https://huggingface.co/prajdabre/rotary-indictrans2-en-indic-dist-200M/tree/23249dd48107a6207a4ac1fba62789c884458f0f), revision `23249dd48107a6207a4ac1fba62789c884458f0f`. The model card declares MIT. This derives from [AI4Bharat IndicTrans2](https://github.com/AI4Bharat/IndicTrans2), whose MIT notice is reproduced below. SYNORA changes initialization for Transformers v5, isolates added-token state, restores input mode after decoding failures, and corrects vocabulary access and file round trips.
+
+The model adapter loads the original configuration and Rotary architecture locally from the two revisions listed in `translation.py`; it changes v5 weight-tying metadata and reconstructs checkpoint-absent rotary buffers. Generation uses eager attention without KV caching. It does not substitute the standard IndicTrans2 architecture. The toolkit dependency retains its own MIT notice, Copyright (c) Varun Gumma.
+
+MIT License
+
+Copyright (c) AI4Bharat.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -13,7 +13,7 @@ class LocalExtractiveLLMProvider(LLMProvider):
     """
     Built-in local grounded extractive synthesizer.
     Produces answers strictly by locating direct evidence in the retrieved passages.
-    Never hallucinates or fabricates citations.
+    Returns verbatim source excerpts; heuristic relevance can produce false positives.
     """
     _STOPWORDS = {
         "what", "when", "where", "which", "who", "whom", "whose", "why", "how",

@@ -88,6 +88,54 @@ def _transcode_audio(wav_bytes: bytes, target_ext: str) -> bytes:
 # 1. Live IndicTranslate (IndicTrans2) End-to-End Verification
 # ==============================================================================
 
+def test_rotary_v5_buffers_weight_tying_and_tokenizer_roundtrip(tmp_path):
+    import torch
+    from app.providers.translation import IndicTrans2Provider, CHECKPOINT_REVISIONS
+    from app.providers.indictrans_tokenizer import IndicTransTokenizer
+
+    for repo in CHECKPOINT_REVISIONS:
+        tokenizer, model, _, _ = IndicTrans2Provider._load_bundle(repo)
+        assert model.lm_head.weight.data_ptr() == model.model.decoder.embed_tokens.weight.data_ptr()
+        checked = 0
+        for module in model.modules():
+            if hasattr(module, "inv_freq"):
+                dim = module.inv_freq.numel() * 2
+                expected = 1.0 / (model.config.rope_args["theta"] ** (
+                    torch.arange(0, dim, 2, device=module.inv_freq.device).float() / dim
+                ))
+                torch.testing.assert_close(module.inv_freq, expected, rtol=0, atol=0)
+                angles = expected.repeat_interleave(2)
+                torch.testing.assert_close(module.cached_cos[1], angles.cos(), rtol=0, atol=0)
+                torch.testing.assert_close(module.cached_sin[1], angles.sin(), rtol=0, atol=0)
+                checked += 1
+        assert checked == model.config.encoder_layers + model.config.decoder_layers
+        source = "eng_Latn hin_Deva The fee is 123 rupees."
+        source_ids = tokenizer(source).input_ids
+        target_ids = tokenizer(text_target="The fee is 123 rupees.").input_ids
+        assert target_ids != source_ids
+        assert tokenizer(source).input_ids == source_ids
+        assert tokenizer.get_tgt_vocab()["<unk>"] == tokenizer.tgt_encoder["<unk>"]
+        destination = tmp_path / repo.rsplit("/", 1)[-1]
+        tokenizer.save_pretrained(destination)
+        restored = IndicTransTokenizer.from_pretrained(destination, local_files_only=True)
+        assert restored(source).input_ids == source_ids
+        assert restored(text_target="The fee is 123 rupees.").input_ids == target_ids
+
+
+def test_translation_failure_does_not_reuse_preprocessing_placeholders():
+    from app.providers.translation import IndicTrans2Provider
+    from IndicTransToolkit import IndicProcessor
+
+    with pytest.raises(RuntimeError, match="preprocess"):
+        IndicProcessor(inference=True).postprocess_batch(["unpaired"], lang="hin_Deva")
+    provider = IndicTrans2Provider()
+    with pytest.raises(ValueError, match="256 model tokens"):
+        provider.translate_segments(["The fee is 999 rupees. " * 300], "English", "Hindi")
+    result = provider.translate_segments(["The fee is 123 rupees."], "English", "Hindi")
+    assert "123" in result[0]
+    assert "999" not in result[0]
+
+
 def test_live_indictrans2_five_directions_and_docx_workflow(monkeypatch):
     monkeypatch.setattr(settings, "TRANSLATION_PROVIDER", "indictrans2")
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")

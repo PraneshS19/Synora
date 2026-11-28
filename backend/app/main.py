@@ -342,6 +342,8 @@ def download_translation(job_id: str, format: str = "auto"):
         out_format = "docx" if src_ext in (".docx", ".pdf") else "txt"
     else:
         out_format = format.lower().lstrip(".")
+    if out_format not in ("txt", "docx"):
+        raise HTTPException(status_code=400, detail="Unsupported export format. Choose 'auto', 'txt', or 'docx'.")
 
     base_name = getattr(job, "sourceFileName", None) or "translation"
     base_stem = base_name.rsplit(".", 1)[0] if "." in base_name else base_name

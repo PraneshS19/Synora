@@ -116,7 +116,7 @@ TRANSLATION_PROVIDER=indictrans2
 AUDIO_PROVIDER=whisper
 ```
 
-Hashing embeddings remain the default. Translation defaults to editable blank drafts, and audio transcription defaults to disabled. Weights stay in the user's Hugging Face and Whisper caches. IndicTrans2 permits only pinned checkpoints and requires custom model/tokenizer code for its Rotary architecture. Whisper checks cached model bytes before loading. Missing weights produce preparation instructions.
+Hashing embeddings remain the default. Translation defaults to editable blank drafts, and audio transcription defaults to disabled. Weights stay in the user's Hugging Face and Whisper caches. IndicTrans2 permits only pinned checkpoints and requires reviewed custom model code and the retained local tokenizer for its Rotary architecture. Whisper checks cached model bytes before loading. Missing weights produce preparation instructions.
 
 Use pip 26.3 or a version supporting `--build-constraint` for the AI installation. The build constraint selects setuptools 84.1.0 because 84.2.1 produced a metadata-only Whisper wheel during clean Windows verification. Disabling the cache prevents reuse of that incomplete wheel. To repair an existing environment with that packaging failure, rebuild Whisper explicitly.
 
@@ -163,7 +163,11 @@ Base installations can run the document/API regression set without optional AI p
 
 The full suite requires cached AI weights, FFmpeg, and Windows speech synthesis for live audio fixtures. Live tests exercise actual inference. Some API failure-path tests use controlled provider doubles. Install pytest-cov and run `python -m pytest --cov=app --cov-branch --cov-report=term-missing` to measure coverage.
 
-Windows CPU verification in the clean full AI environment collected 80 tests, with 80 passing, zero failures or skips, and four warnings in 175.21 seconds. The warnings comprise three target-tokenizer deprecations and one Starlette TestClient deprecation. Measured coverage was 86.79% of statements and 75.21% of branches. The clean base environment passed 72 tests with one TestClient warning. TypeScript and the clean production build passed. Edge exercised all five workspaces at 1440×900, 768×1024, and 390×844. These results cover the tested fixtures and do not establish general translation, retrieval, transcription, or redaction accuracy.
+Windows CPU verification with the corrected AI stack passed all 100 tests with zero skips or failures in 150.81 seconds. Statement coverage was 87.55%; branch coverage was 75.86%. Twelve warnings came from the pinned model's deprecated attention-mask API. The clean base suite passed 90 tests. Both environments passed `pip check`; pip-audit reported no known vulnerabilities (the source-pinned toolkit and spaCy model are unindexed and separately reviewed), and npm audit reported none. TypeScript and the production build passed.
+
+The 12-case retrieval fixture passed with both hashing and BGE embeddings. Edge exercised all five workspaces at 1440×900, 768×1024, and 390×844, plus keyboard upload and edit/save/download behavior. Axe found no WCAG A/AA violations in the tested empty and populated workspace states; this is not a full accessibility certification. These fixtures do not establish general translation, retrieval, transcription, or redaction accuracy. Native Fedora, CUDA inference, and OS-enforced offline isolation remain unverified.
+
+Measured CPU fixtures: 500 searchable PDF pages extracted in 0.78 seconds; 1.29 MB of text chunked and hashed into 1,667 vectors in 4.55 seconds. Four concurrent translation requests completed correctly in 2.53 seconds through the shared inference lock. The translation process peaked at 2,213 MB working set with both checkpoints loaded. These are observed workloads, not capacity guarantees.
 
 ## Project structure
 
@@ -201,18 +205,9 @@ Offline tests intercept Python socket/DNS calls and enforce cache flags. They do
 
 ### AI dependency security status
 
-Sentence Transformers 5.6.0 fixes the local model trust bypass reported as PYSEC-2026-4164. Transformers 5.24.1 was tested and proved incompatible with the pinned IndicTrans2 tokenizer and toolkit. The compatible manifest retains Transformers 4.57.6, so dependency scanners continue to report the following upstream advisories. Publication requires review of this retained dependency risk.
+The optional manifest pins Transformers 5.24.1 and Sentence Transformers 5.6.0. A local tokenizer and narrow model subclass adapt the pinned Rotary checkpoints to v5: tokenizer initialization, explicit target decoding, weight-tying metadata, and deterministic reconstruction of non-persistent rotary buffers. Generation retains eager attention without KV caching. Model identifiers and source revisions remain restricted; model code loads locally. The toolkit is pinned to the reviewed, unmerged [v5 compatibility fix](https://github.com/VarunGumma/IndicTransToolkit/pull/31).
 
-| Advisory | Prerequisite and application scope |
-| --- | --- |
-| PYSEC-2025-217 | Unsafe X-CLIP checkpoint conversion. SYNORA performs inference and does not invoke conversion utilities. |
-| PYSEC-2026-2288 | Trainer RNG checkpoint deserialization with PyTorch below 2.6. SYNORA uses inference and requires PyTorch 2.6+. |
-| PYSEC-2026-2289 | Attacker-controlled attention implementation in model configuration. SYNORA restricts model identifiers and revisions, loads locally, and explicitly selects eager attention. |
-| PYSEC-2026-2290 | Nested custom-code loading through LightGlue. SYNORA loads BGE/BERT and pinned Rotary IndicTrans2 models. |
-| PYSEC-2026-3929 | Tokenizer/processor save path traversal through chat-template keys. SYNORA does not save tokenizers or processors. |
-| PYSEC-2026-4174 | Remote custom generation code cached before trust consent. SYNORA loads pinned local checkpoints and does not select remote custom generation code. |
-
-These restrictions limit the affected application paths. They do not patch the underlying library. Keep caches and the application directory under the workstation operator's control. See the [PyPA advisory database](https://github.com/pypa/advisory-database) and [Sentence Transformers advisory](https://github.com/advisories/GHSA-jhr6-gm9c-rqjv).
+The former nine scanner rows deduplicate to six Transformers advisories: X-CLIP conversion deserialization, Trainer RNG loading, attention-configuration code execution, LightGlue nested custom code, chat-template save path traversal, and generation-code download before consent. The selected release is outside their reported affected ranges. For the generation-code advisory, which does not name a patched release, the installed v5 implementation checks trust before caching the module. No advisory exclusions are used. The toolkit commit and official spaCy model wheel are not indexed by PyPI's advisory service and were reviewed separately. Keep caches under the workstation operator's control. See [upstream advisories](https://github.com/huggingface/transformers/security/advisories) and [third-party provenance](THIRD_PARTY_NOTICES.md).
 
 ## License
 

@@ -36,4 +36,4 @@ jobs:
       - run: python -m ruff check --isolated --select F821,F822,F823,F401 backend/app
       - name: Base document and API regressions
         working-directory: backend
-        run: python -m pytest tests/test_api.py tests/test_changelens.py tests/test_indicshield.py tests/test_security_and_regressions.py -v
+        run: python -m pytest tests/test_api.py tests/test_changelens.py tests/test_indicshield.py tests/test_security_and_regressions.py tests/test_rag_evaluation.py -v

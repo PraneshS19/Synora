@@ -124,6 +124,8 @@ export function MeetingWorkspace() {
     setSaveMessage(null)
     setSaveError(null)
     setIsLoading(true)
+    setJob(null)
+    setDraft(null)
 
     try {
       let audioFileIds: string[] = []
@@ -205,10 +207,9 @@ export function MeetingWorkspace() {
       }
 
       const updatedJob = await updateMeetingDraft(job.id, draftToSave)
-      setJob(updatedJob)
+      setJob((current) => current?.id === job.id ? updatedJob : current)
       if (updatedJob.draft) {
-        setDraft(updatedJob.draft)
-        setMeetingTitle(updatedJob.draft.title)
+        setDraft((current) => current === draft ? updatedJob.draft! : current)
       }
       localStorage.setItem('synora_active_meeting_job_id', job.id)
       setSaveMessage(`Draft edits successfully saved (Title: "${currentTitle}").`)
@@ -230,10 +231,9 @@ export function MeetingWorkspace() {
       const currentTitle = draft.title?.trim() || meetingTitle.trim() || 'Institutional Meeting'
       const draftToSave: MeetingDraft = { ...draft, title: currentTitle }
       const updatedJob = await updateMeetingDraft(job.id, draftToSave)
-      setJob(updatedJob)
+      setJob((current) => current?.id === job.id ? updatedJob : current)
       if (updatedJob.draft) {
-        setDraft(updatedJob.draft)
-        setMeetingTitle(updatedJob.draft.title)
+        setDraft((current) => current === draft ? updatedJob.draft! : current)
       }
 
       const { blob, filename } = await downloadMeetingDocx(job.id)
@@ -508,7 +508,7 @@ export function MeetingWorkspace() {
             <button
               type="button"
               className="button primary"
-              disabled={(!audioFiles.length && !transcriptFiles.length && !transcriptText.trim()) || isRestoring || isLoading || isTranscribing}
+              disabled={(!audioFiles.length && !transcriptFiles.length && !transcriptText.trim()) || isRestoring || isLoading || isTranscribing || isSaving || isDownloading === 'current'}
               onClick={handleGenerate}
             >
               {isLoading ? 'Generating draft minutes…' : 'Generate draft minutes'}
@@ -528,6 +528,7 @@ export function MeetingWorkspace() {
               Transcribed speech with segment timestamps [MM:SS] appears here. You can review, correct terms or speaker names, and generate or regenerate minutes from your edits.
             </p>
             <textarea
+              aria-label="Meeting transcript"
               className="field"
               style={{ minHeight: '140px', fontFamily: 'monospace', fontSize: '13px', lineHeight: '1.5', width: '100%', boxSizing: 'border-box' }}
               value={transcriptText}
@@ -565,12 +566,14 @@ export function MeetingWorkspace() {
                   <input
                     className="field"
                     style={{ marginBottom: '12px', fontWeight: 600 }}
+                    aria-label="Draft title"
                     value={draft.title}
                     onChange={(e) => setDraft({ ...draft, title: e.target.value })}
                   />
                   <textarea
                     className="field"
                     style={{ minHeight: '90px' }}
+                    aria-label="Draft summary"
                     value={draft.summary}
                     onChange={(e) => setDraft({ ...draft, summary: e.target.value })}
                   />
@@ -589,6 +592,7 @@ export function MeetingWorkspace() {
                           <input
                             className="field"
                             style={{ fontWeight: 600, fontSize: '13px', marginBottom: 0, padding: '4px 8px', flex: 1 }}
+                            aria-label={`Discussion topic ${i + 1}`}
                             value={d.topic}
                             onChange={(e) => {
                               const next = [...draft.discussions]
@@ -604,6 +608,7 @@ export function MeetingWorkspace() {
                               key={j}
                               className="field"
                               style={{ minHeight: '36px', fontSize: '12px', margin: 0, padding: '4px 8px', color: 'var(--sub)' }}
+                              aria-label={`Discussion ${i + 1}, point ${j + 1}`}
                               value={pt}
                               onChange={(e) => {
                                 const next = [...draft.discussions]
@@ -632,6 +637,7 @@ export function MeetingWorkspace() {
                         <input
                           className="field"
                           style={{ fontSize: '13px', padding: '6px 8px', marginBottom: 0 }}
+                          aria-label={`Decision ${i + 1}`}
                           value={dec.decision}
                           onChange={(e) => {
                             const next = [...draft.decisions]
@@ -641,6 +647,7 @@ export function MeetingWorkspace() {
                         />
                         <select
                           style={{ fontSize: '12px', padding: '6px 8px', borderRadius: '4px', border: '1px solid var(--border)', background: 'var(--bg)' }}
+                          aria-label={`Decision ${i + 1} status`}
                           value={dec.status}
                           onChange={(e) => {
                             const next = [...draft.decisions]
@@ -669,6 +676,7 @@ export function MeetingWorkspace() {
                           <input
                             className="field"
                             style={{ flex: 1, fontSize: '13px', padding: '6px 8px', marginBottom: 0 }}
+                            aria-label={`Action ${i + 1} task`}
                             value={act.task}
                             onChange={(e) => {
                               const next = [...draft.actionItems]
@@ -682,6 +690,7 @@ export function MeetingWorkspace() {
                           <input
                             style={{ fontSize: '12px', padding: '6px 8px' }}
                             placeholder="Owner (optional)"
+                            aria-label={`Action ${i + 1} owner`}
                             value={act.owner || ''}
                             onChange={(e) => {
                               const next = [...draft.actionItems]
@@ -692,6 +701,7 @@ export function MeetingWorkspace() {
                           <input
                             style={{ fontSize: '12px', padding: '6px 8px' }}
                             placeholder="Due Date (optional)"
+                            aria-label={`Action ${i + 1} due date`}
                             value={act.dueDate || ''}
                             onChange={(e) => {
                               const next = [...draft.actionItems]
@@ -714,6 +724,7 @@ export function MeetingWorkspace() {
                           key={i}
                           className="field"
                           style={{ fontSize: '12px', padding: '4px 8px', marginBottom: 0 }}
+                          aria-label={`Uncertainty ${i + 1}`}
                           value={u}
                           onChange={(e) => {
                             const next = [...draft.uncertainties]

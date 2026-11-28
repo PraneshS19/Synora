@@ -519,14 +519,16 @@ class HybridPIIDetector:
             if "ADDRESS" in enabled:
                 for pat in (self._ADDRESS_CTX_RE, self._ADDRESS_PIN_RE):
                     for m in pat.finditer(text):
-                        val = m.group(1).strip(" .,;")
+                        matched = m.group(1)
+                        val = matched.strip(" .,;")
+                        start_offset = m.start(1) + len(matched) - len(matched.lstrip(" .,;"))
                         if len(val) >= 10:
                             candidates.append(RawDetection(
                                 category="ADDRESS",
                                 raw_value=val,
                                 block_index=blk_idx,
-                                start_offset=m.start(1),
-                                end_offset=m.start(1) + len(val),
+                                start_offset=start_offset,
+                                end_offset=start_offset + len(val),
                                 location=location,
                                 page=page,
                                 detection_method="pattern+context",
@@ -550,6 +552,7 @@ class HybridPIIDetector:
                             validation_status="contextual",
                             risk_level="medium",
                         ))
+            if enabled.intersection({"PERSON_NAME", "ADDRESS"}):
                 for m in self._INDIC_NAME_CTX_RE.finditer(text):
                     val = m.group(1).strip()
                     label_prefix = text[m.start(0) : m.start(1)]
@@ -573,13 +576,15 @@ class HybridPIIDetector:
             # 8. Custom patterns
             for rule_name, pat, risk in compiled_custom:
                 for m in pat.finditer(text, timeout=0.1):
-                    val = m.group(1) if m.lastindex else m.group(0)
-                    s_off = m.start(1) if m.lastindex else m.start(0)
-                    e_off = m.end(1) if m.lastindex else m.end(0)
+                    group = 1 if m.lastindex and m.group(1) is not None else 0
+                    matched = m.group(group)
+                    val = matched.strip()
+                    s_off = m.start(group) + len(matched) - len(matched.lstrip())
+                    e_off = s_off + len(val)
                     if val.strip():
                         candidates.append(RawDetection(
                             category="CUSTOM_PATTERN",
-                            raw_value=val.strip(),
+                            raw_value=val,
                             block_index=blk_idx,
                             start_offset=s_off,
                             end_offset=e_off,
