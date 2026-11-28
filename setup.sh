@@ -29,7 +29,7 @@ echo "Installing base Python dependencies..."
 "$VENV_PY" -m pip install --upgrade pip
 "$VENV_PY" -m pip install -r "$BACKEND_DIR/requirements.txt"
 
-if [ "$("$VENV_PY" -c "import spacy; print(int(spacy.util.is_package('en_core_web_sm')))" 2>/dev/null || echo 0)" != "1" ]; then
+if ! "$VENV_PY" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('en_core_web_sm') else 1)"; then
   "$VENV_PY" -m spacy download en_core_web_sm
 fi
 

@@ -441,18 +441,47 @@ def test_rag_bge_small_offline_end_to_end(monkeypatch):
 # ==============================================================================
 
 def test_all_modules_execute_strictly_offline(monkeypatch):
-    """Block all non-localhost outbound TCP connections and verify all 5 modules execute offline."""
+    """
+    Block non-loopback in-process network sockets and DNS resolution
+    (socket.create_connection, socket.socket.connect, socket.getaddrinfo, socket.gethostbyname)
+    and enforce HF_HUB_OFFLINE=1 / TRANSFORMERS_OFFLINE=1 across all 5 modules.
+    """
     import socket
 
     real_create_connection = socket.create_connection
+    real_socket_connect = socket.socket.connect
+    real_getaddrinfo = socket.getaddrinfo
+    real_gethostbyname = socket.gethostbyname
+    allowed_hosts = {"127.0.0.1", "localhost", "::1", "0.0.0.0", ""}
 
-    def _offline_guard(address, *args, **kwargs):
-        host = str(address[0]) if isinstance(address, tuple) else str(address)
-        if host not in ("127.0.0.1", "localhost", "::1"):
-            raise RuntimeError(f"Blocked outbound network connection to {host} during offline test")
+    def _check_host(host_val: object, api_name: str) -> None:
+        host_str = str(host_val or "").strip("[]").lower()
+        if host_str not in allowed_hosts:
+            raise RuntimeError(f"Blocked outbound {api_name} target '{host_str}' during offline verification")
+
+    def _offline_create_connection(address, *args, **kwargs):
+        host = address[0] if isinstance(address, tuple) else address
+        _check_host(host, "create_connection")
         return real_create_connection(address, *args, **kwargs)
 
-    monkeypatch.setattr(socket, "create_connection", _offline_guard)
+    def _offline_socket_connect(self, address):
+        if isinstance(address, tuple) and address:
+            _check_host(address[0], "socket.connect")
+        return real_socket_connect(self, address)
+
+    def _offline_getaddrinfo(host, *args, **kwargs):
+        if host is not None:
+            _check_host(host, "getaddrinfo")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    def _offline_gethostbyname(hostname):
+        _check_host(hostname, "gethostbyname")
+        return real_gethostbyname(hostname)
+
+    monkeypatch.setattr(socket, "create_connection", _offline_create_connection)
+    monkeypatch.setattr(socket.socket, "connect", _offline_socket_connect)
+    monkeypatch.setattr(socket, "getaddrinfo", _offline_getaddrinfo)
+    monkeypatch.setattr(socket, "gethostbyname", _offline_gethostbyname)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
     monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "sentence_transformers")

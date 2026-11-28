@@ -1,33 +1,34 @@
 # SYNORA Test & Verification Report
 
 Date: 2026-11-28  
-Branch: `feature/complete-synora`
+Branch: `feature/complete-synora`  
+Host Environment: Windows 11 (`win32`, Python `3.11.0`, Node/Vite `v8.3.4`)
 
 ---
 
 ## 1. Full Automated Backend Suite (`pytest`)
 
-Command (with FFmpeg on `PATH` and optional AI stack installed in `backend/.venv`):
+Command (run from `backend/` with optional AI stack installed in `backend/.venv`; Windows Registry/WinGet FFmpeg is automatically resolved onto process `PATH` by `refresh_windows_ffmpeg_path()`):
 ```powershell
 cd backend
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-Observed Result:
-- **69 passed, 0 skipped** (zero skipped tests).
+Exact Observed Terminal Output:
+- **69 passed, 0 skipped, 4 warnings in 191.06s (0:03:11)**
 
 ### Coverage Breakdown
 - `tests/test_api.py`: **44/44 passed** (including `test_meeting_audio_live_smoke_test` with real FFmpeg + Whisper).
-- `tests/test_changelens.py`: **5/5 passed** (identical docs, added/removed/modified with numbers/dates/Tamil Unicode, move detection, DOCX tables/headings, cross-format, PDF + encrypted/scanned error cases, JSON/TXT/DOCX report consistency).
+- `tests/test_changelens.py`: **5/5 passed** (identical docs, added/removed/modified with numbers/dates/Tamil Unicode, move detection, DOCX tables/headings, cross-format `PDF` vs `DOCX`, password-protected/scanned/corrupted error handling, JSON/TXT/DOCX report consistency).
 - `tests/test_indicshield.py`: **6/6 passed** (Verhoeff & Luhn validators, multi-category TXT detection/masking/redaction/verification with zero unmasked display leaks, zero-PII truthful result, DOCX multi-run/table/header/metadata scrub, PDF text-stream redaction + metadata scrub, scanned PDF OCR detection + pixel redaction).
 - `tests/test_live_providers.py`: **2/2 passed** (live IndicTrans2 English $\rightarrow$ Tamil & English $\rightarrow$ Hindi; live Whisper + FFmpeg initialization).
 - `tests/test_release_verification.py`: **6/6 passed**:
   - Live IndicTrans2 5-direction translation (`En->Ta`, `Ta->En`, `En->Hi`, `Hi->En`, `Ta->Hi` pivot) + structured DOCX edit/export.
   - Live ForumNotes Whisper + FFmpeg transcription across `.wav`, `.mp3`, `.m4a` spoken recordings + silent/noisy audio handling + DOCX export.
-  - Large 300-paragraph + repeated-paragraph ChangeLens + PDF vs DOCX + JSON/TXT/DOCX export verification.
-  - Deep IndicShield security: rotated 90° PDF, hybrid PDF (text + embedded raster image OCR), raw PDF stream inspection, DOCX tracked-changes `409` rejection + `sanitized_txt` fallback, Hindi/Tamil deterministic rules.
+  - Large 300-paragraph + repeated-paragraph ChangeLens + `PDF` vs `DOCX` + JSON/TXT/DOCX export verification.
+  - Deep IndicShield security: rotated 90° PDF, hybrid PDF (text + embedded raster image OCR), raw PDF `xref_stream` inspection, DOCX tracked-changes `409` rejection + `sanitized_txt` fallback, Hindi/Tamil deterministic rules.
   - Offline `BAAI/bge-small-en-v1.5` (`384`-dim) RAG end-to-end.
-  - Strict offline execution check (`socket.create_connection` blocking all non-localhost hosts + `HF_HUB_OFFLINE=1` + `TRANSFORMERS_OFFLINE=1`) across all 5 modules.
+  - Strict in-process offline execution check across all 5 modules blocking non-loopback targets via `socket.create_connection`, `socket.socket.connect`, `socket.getaddrinfo`, and `socket.gethostbyname` alongside `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`. *(Note: OS-level network namespace / firewall isolation was not executed on this Windows workstation.)*
 - `tests/test_security_and_regressions.py`: **6/6 passed** (5-module health & capabilities, security headers, DOCX ZIP-bomb rejection, cross-module `403` isolation, RAG long-paragraph chunking, echoed-translation guard, abbreviation-aware meeting splitting).
 
 ---
@@ -42,7 +43,7 @@ Evaluated on a 6-document, 6-query institutional test set (direct factual, seman
 | `SentenceTransformersEmbeddingProvider` (`BAAI/bge-small-en-v1.5`) | 384 | 0.133s | 0.0201s | **5/5 (100%)** | **5/5 (100%)** | **1/1** |
 
 - `LocalEmbeddingProvider` missed Top-1 on semantic paraphrase (`"annual academic charges for bachelor degree"` vs `"Tuition fees for undergraduate programs"`), whereas `BGE-Small-384` ranked the correct source Top-1 (`sim=0.728`) and separated the no-evidence query (`sim=0.580`).
-- Recommendation: keep `local` as the zero-weight default in `backend/.env.example`, and set `EMBEDDING_PROVIDER=sentence_transformers` when `backend/requirements-ai.txt` and cached `BAAI/bge-small-en-v1.5` weights are installed.
+- `OllamaLLMProvider` (`LLM_PROVIDER=ollama`) is disabled by default and **not verified against a live Ollama server** in `v1.0.0` (`/api/health` reports `ollamaVerifiedLive: false`).
 
 ---
 
@@ -55,19 +56,21 @@ Tested `en_core_web_sm` and `xx_ent_wiki_sm` on English, Hindi, and Tamil senten
 
 ---
 
-## 4. Production Build & Browser QA
+## 4. Production Build, Startup Script & Browser QA
 
-- **Frontend Production Build (`npm run build`)**: `tsc -b && vite build` passed with **0 errors**.
+- **Frontend Production Build (`npm run build`)**: `tsc -b && vite build` transformed `26 modules` and built `dist/` (`dist/index.html 0.45 kB`, `dist/assets/index-CJyrtjt4.css 45.16 kB`, `dist/assets/index-Dcfm0oOt.js 296.66 kB`) in **200ms** with **0 errors**.
+- **Windows Launch Script (`.\start.ps1`)**: Verified launching FastAPI backend (`http://127.0.0.1:8000/api/health` -> HTTP `200`, `ffmpeg: true`, `whisper: true`, `ollamaVerifiedLive: false`) and Vite dev server (`http://localhost:5173` -> HTTP `200`), followed by clean shutdown.
 - **Production Browser QA (`vite preview` on `http://localhost:5173` + live AI backend)**:
   - **0 browser console errors** across Landing, `#/suite`, and all 5 module workspaces.
-  - Verified live **IndicShield** (valid vs invalid-checksum Aadhaar distinction, masked previews/contexts/notes, explicit deselected-finding warning), live **IndicTranslate** (English $\rightarrow$ Tamil neural translation & edit save), live **ForumNotes** (`meeting_spoken.wav` Whisper transcription, auto-clear of stale transcript on new upload, grounded minutes & draft save), live **Institutional RAG** (`sentence_transformers` 384-dim retrieval & citations), and **ChangeLens**.
+  - Verified live **IndicShield** (valid vs invalid-checksum Aadhaar distinction, masked previews/contexts/notes, deselected-finding warning, explicit non-guarantee notice), live **IndicTranslate** (English $\rightarrow$ Tamil neural translation & edit save), live **ForumNotes** (`meeting_spoken.wav` Whisper transcription, auto-clear of stale transcript on new upload, grounded minutes & draft save), live **Institutional RAG** (`sentence_transformers` 384-dim retrieval & citations), and **ChangeLens**.
   - Verified **0 horizontal overflow** across Desktop (`1440x900`), Tablet (`768x1024`), and Mobile (`390x844`), and working `Tab` keyboard navigation.
 
 ---
 
-## 5. Clean-Checkout Installation Verification
+## 5. Clean-Checkout Installation & Platform Coverage
 
-- Cloned `feature/complete-synora` into an isolated temporary folder (`%TEMP%\synora_clean_verify`).
-- Executed `.\setup.ps1` (created fresh `backend\.venv`, installed `requirements.txt`, downloaded `en_core_web_sm`, created `backend\.env`, ran `npm install`).
-- `npm run build` passed in `304ms`; base `pytest` suite (`test_api.py`, `test_changelens.py`, `test_indicshield.py`, `test_security_and_regressions.py`) achieved **60 passed, 1 skipped** (FFmpeg live audio test skipped when FFmpeg is absent from the test subshell `PATH`; `start.ps1` auto-adds WinGet FFmpeg to `PATH`).
-- `bash -n setup.sh` and `bash -n start.sh` both exited `0`.
+- Cloned branch `feature/complete-synora` into `%TEMP%\synora_v1_clean2` and executed `.\setup.ps1`:
+  - Created fresh `backend\.venv`, installed `backend/requirements.txt`, downloaded `en_core_web_sm==3.8.0`, created `backend\.env`, ran `npm install` (`68 packages`, `0 vulnerabilities`).
+  - `npm run build` built in `311ms` (`0` errors).
+  - Base `pytest` (`tests/test_api.py`, `tests/test_changelens.py`, `tests/test_indicshield.py`, `tests/test_security_and_regressions.py`): **61 passed, 0 skipped, 1 warning in 41.45s** (`test_meeting_audio_live_smoke_test` passed without manual PATH edits via automatic Windows Registry / WinGet FFmpeg resolution).
+- **Linux / Fedora Status**: `setup.sh` and `start.sh` passed Git Bash `bash -n` syntax validation; live **Fedora Linux runtime verification is pending**.

@@ -12,7 +12,9 @@ from app.services.meeting_service import meeting_service
 from app.services.change_service import change_service
 from app.services.change_report_builder import build_change_report
 from app.services.shield_service import shield_service
-from app.utils import safe_download_filename
+from app.utils import refresh_windows_ffmpeg_path, safe_download_filename
+
+refresh_windows_ffmpeg_path()
 from app.models.schemas import (
     HealthResponse,
     UploadResponse,
@@ -106,6 +108,7 @@ def health_check():
             "sentenceTransformers": _has_pkg("sentence_transformers"),
             "ffmpeg": bool(shutil.which("ffmpeg")),
             "whisper": _has_pkg("whisper") and bool(shutil.which("ffmpeg")),
+            "ollamaVerifiedLive": False,
         },
     )
 

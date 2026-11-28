@@ -45,10 +45,10 @@ The platform is designed around local-first execution: all core workflows—vect
 
 | Layer | Technologies | Notes |
 | :--- | :--- | :--- |
-| **Frontend** | React 19, TypeScript 5.9, Vite 8.3 | Hash-based routing, dark theme UI, zero UI component libraries |
-| **Backend** | Python 3.10–3.13, FastAPI 0.110, Uvicorn 0.28 | Asynchronous REST API with CORS middleware and stream handling |
+| **Frontend** | React 19, TypeScript 7.0, Vite 8.3 | Hash-based routing, dark theme UI, zero UI component libraries |
+| **Backend** | Python 3.10–3.13, FastAPI, Uvicorn | Asynchronous REST API with CORS middleware and security headers |
 | **Data Validation** | Pydantic v2, Python-Multipart | Strict schema enforcement, magic-byte validation, and DOCX ZIP-bomb guards |
-| **Document Processing** | PyPDF 7.x, Python-Docx 1.2+, PyMuPDF 2.x | Multi-format extraction, ChangeLens structural diffing, and true PDF/DOCX redaction |
+| **Document Processing** | PyPDF 7.x, Python-Docx 1.2+, PyMuPDF 2.2 | Multi-format extraction, ChangeLens structural diffing, and true PDF/DOCX redaction *(PyMuPDF is AGPL-3.0)* |
 | **PII & OCR** | Presidio Analyzer, spaCy (`en_core_web_sm`), RapidOCR / Tesseract | Hybrid regex + Verhoeff/Luhn validation + local NER + offline scanned-PDF OCR |
 | **Local Vector Search** | Scikit-Learn 1.4+, NumPy 1.26+ | Normalized character n-gram hashing (256-dim) or optional `sentence-transformers` (384-dim) |
 | **Local Neural MT** | AI4Bharat IndicTrans2, PyTorch, Transformers | Optional local neural translation (`En <-> Indic`, lazy-cached) |
@@ -97,9 +97,9 @@ All default providers execute 100% offline on your machine. At runtime, SYNORA m
 ## 3. Prerequisites
 
 ### Operating System
-* **Windows 10 / 11** (recommended and primary test environment)
-* **Linux** (Ubuntu 22.04+ or Debian 12+)
-* **macOS** (12+ Monterey, Ventura, Sonoma)
+* **Windows 10 / 11** *(verified runtime & clean-checkout environment)*
+* **Fedora Linux / Ubuntu / Debian** *(shell setup & launch scripts `setup.sh` / `start.sh` validated via `bash -n`; live Fedora Linux runtime verification is **pending**)*
+* **macOS** *(unsupported by dedicated setup scripts; manual setup possible via Python + npm + FFmpeg)*
 
 ### Runtimes and Compilers
 * **Python**: `3.10`, `3.11`, `3.12`, or `3.13` (tested with Python 3.13.1)
@@ -131,9 +131,10 @@ brew install ffmpeg
 ```
 
 ### Hardware Considerations
-* **Base Platform (RAG & Local Translation)**: Runs on standard CPU hardware with at least 4 GB of system RAM.
-* **AI4Bharat IndicTrans2 (Optional Neural MT)**: Requires ~1.1 GB disk space for the distilled model (`dist-200M`) or ~4 GB for `1B`. Recommended: 4 GB+ GPU VRAM or 8 GB+ free system RAM for CPU inference.
-* **OpenAI Whisper (Optional Audio STT)**: The default `base` model requires ~140 MB disk space and ~1 GB RAM. Automatically uses NVIDIA CUDA if available (`WHISPER_DEVICE=auto`), and falls back cleanly to CPU if CUDA is absent.
+* **Base Platform (ChangeLens, RAG Local, IndicShield, Transcript ForumNotes)**: Runs on standard CPU hardware with at least 4 GB of system RAM.
+* **AI4Bharat IndicTrans2 / Rotary IndicTrans2 (Optional Neural MT)**: Requires ~816 MB disk space per `dist-200M` checkpoint (~1.6 GB total for bidirectional `En->Indic` + `Indic->En`, or ~4 GB for `1B`). Tested on CPU; optional CUDA supported via GPU PyTorch.
+* **BAAI/bge-small-en-v1.5 (Optional RAG Embeddings)**: ~128 MB disk cache, 384-dim vectors.
+* **OpenAI Whisper (Optional Audio STT)**: The default `base` model uses ~139 MB disk cache (~1 GB RAM). Automatically uses NVIDIA CUDA if available (`WHISPER_DEVICE=auto`), and falls back cleanly to CPU if CUDA is absent.
 
 ---
 
@@ -173,8 +174,8 @@ Open **two separate PowerShell terminals** to run the backend and frontend simul
 
 ```powershell
 # 1. Clone the repository and navigate into the project
-git clone https://github.com/your-org/synora.git
-cd synora\backend
+git clone https://github.com/PraneshS19/Synora.git
+cd Synora\backend
 
 # 2. Create and activate a Python virtual environment
 python -m venv .venv
@@ -344,6 +345,10 @@ npm run dev
 8. Switch to the **Saved Drafts** tab to browse past meetings, view metrics (topics, decisions, action items), and click **Reopen & Edit** on any draft.
 9. Click **⬇ Download formatted DOCX** to export an institutional record with tables, badges, and 1-inch margins.
 
+* **Privacy Notice (IndicShield)**: Automated PII detection, OCR extraction, and post-redaction verification are **not** an absolute privacy guarantee (they inspect supported text, OCR layers, and metadata only). Always inspect exported documents visually before external distribution.
+* **Optional Experimental Providers**: `LLM_PROVIDER=ollama` is disabled by default and marked **experimental / unverified live** in v1.0.0.
+* **Linux & macOS Note**: `setup.sh` and `start.sh` passed syntax validation (`bash -n`), while live **Fedora Linux** execution remains pending hardware verification.
+
 ---
 
 ## 7. Configuration
@@ -357,15 +362,21 @@ All configuration is loaded from environment variables and managed in `backend/.
 | `ENVIRONMENT` | `development` | Deployment environment mode |
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Allowed frontend origins (comma-separated) |
 | `UPLOAD_DIR` | `./data/uploads` | Path to private uploaded file directory |
+| `REDACTED_DIR` | `./data/redacted` | Path to isolated IndicShield redacted exports |
 | `DATABASE_PATH` | `./data/synora.db` | Path to the SQLite database file |
 | `MAX_DOC_SIZE_MB` | `20` | Maximum allowed document size (in MB) |
 | `MAX_AUDIO_SIZE_MB` | `200` | Maximum allowed audio recording size (in MB) |
-| `EMBEDDING_PROVIDER` | `local` | Vector provider: `local` (offline Scikit-Learn hashing) |
-| `LLM_PROVIDER` | `local` | Synthesizer: `local` (offline extractive synthesizer) or `openai` |
+| `MAX_PDF_PAGES` | `500` | Maximum PDF page limit per document |
+| `MAX_ZIP_UNCOMPRESSED_MB` | `150` | Maximum uncompressed DOCX archive size (ZIP-bomb ceiling) |
+| `EMBEDDING_PROVIDER` | `local` | Vector provider: `local` (256-dim hashing) or `sentence_transformers` |
+| `SENTENCE_TRANSFORMER_MODEL` | `BAAI/bge-small-en-v1.5` | Local semantic embedding model when `sentence_transformers` is active |
+| `LLM_PROVIDER` | `local` | Synthesizer: `local` (default extractive), `ollama` *(optional/unverified live)*, or `openai` *(optional)* |
 | `TRANSLATION_PROVIDER` | `local` | Translation engine: `local` (manual review), `indictrans2`, or `none` |
 | `AUDIO_PROVIDER` | `none` | Audio engine: `whisper` (local Whisper STT) or `none` |
-| `INDICTRANS2_EN_INDIC_MODEL` | `ai4bharat/indictrans2-en-indic-dist-200M` | Hugging Face model checkpoint for En $\rightarrow$ Indic |
-| `INDICTRANS2_INDIC_EN_MODEL` | `ai4bharat/indictrans2-indic-en-dist-200M` | Hugging Face model checkpoint for Indic $\rightarrow$ En |
+| `SHIELD_NER_PROVIDER` | `auto` | Local Presidio + spaCy `en_core_web_sm` NER (`auto` or `none`) |
+| `SHIELD_OCR_PROVIDER` | `auto` | Scanned PDF OCR engine (`auto`, `tesseract`, `rapidocr`, or `none`) |
+| `INDICTRANS2_EN_INDIC_MODEL` | `ai4bharat/indictrans2-en-indic-dist-200M` *(falls back automatically to cached ungated `prajdabre/rotary-indictrans2-en-indic-dist-200M`)* | Hugging Face checkpoint for En $\rightarrow$ Indic |
+| `INDICTRANS2_INDIC_EN_MODEL` | `ai4bharat/indictrans2-indic-en-dist-200M` *(falls back automatically to cached ungated `prajdabre/rotary-indictrans2-indic-en-dist-200M`)* | Hugging Face checkpoint for Indic $\rightarrow$ En |
 | `WHISPER_MODEL_SIZE` | `base` | Whisper model: `tiny`, `base`, `small`, `medium`, `large-v3` |
 | `WHISPER_DEVICE` | `auto` | Whisper device: `auto` (detects CUDA, falls back to CPU), `cuda`, `cpu` |
 | `MAX_AUDIO_MINUTES` | `180` | Maximum audio duration in minutes (default 3 hours) |
@@ -423,7 +434,9 @@ Verifies TypeScript type safety, module bundling, and CSS asset generation:
 ```powershell
 npm run build
 ```
-*Result: `tsc -b && vite build` completes in ~230ms with **0 errors**, outputting production assets into `dist/`.*
+*Result: `tsc -b && vite build` passes with **0 errors**, outputting production assets into `dist/`.*
+
+See [`TEST_REPORT.md`](TEST_REPORT.md), [`IMPLEMENTATION_REPORT.md`](IMPLEMENTATION_REPORT.md), [`SECURITY_LIMITATIONS.md`](SECURITY_LIMITATIONS.md), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and [`CHANGELOG.md`](CHANGELOG.md) for detailed release documentation.
 
 ---
 
@@ -442,8 +455,8 @@ npm run build
 * **Fix**: Run `winget install Gyan.FFmpeg` on Windows (or `sudo apt install ffmpeg` on Linux). Close and reopen all PowerShell windows, then verify with `ffmpeg -version`.
 
 ### 4. `IndicTrans2 model weights for '...' are not present in local HuggingFace cache`
-* **Cause**: `TRANSLATION_PROVIDER=indictrans2` was set without downloading model weights.
-* **Fix**: Run `huggingface-cli download ai4bharat/indictrans2-en-indic-dist-200M` or switch back to `TRANSLATION_PROVIDER=local` in `backend/.env`.
+* **Cause**: `TRANSLATION_PROVIDER=indictrans2` was set without downloading model weights, or `ai4bharat/*` returned HTTP 403 without Hugging Face credentials.
+* **Fix**: Run `.\setup.ps1 -WithAI -DownloadModels` (or `./setup.sh --with-ai --download-models`) to cache the ungated `prajdabre/rotary-indictrans2-en-indic-dist-200M` and `prajdabre/rotary-indictrans2-indic-en-dist-200M` weights locally, or switch back to `TRANSLATION_PROVIDER=local` in `backend/.env`.
 
 ### 5. `CUDA out of memory` / Memory Error during Transcription
 * **Cause**: The selected Whisper model size exceeds available GPU VRAM.

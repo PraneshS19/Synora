@@ -34,9 +34,10 @@
 
 ## 3. Documented Technical Limitations
 
-1. **IndicShield Automated Verification Scope**:
-   - Automated redaction verification reopens the exported file, extracts searchable text (plus local OCR on image-only PDF pages), checks metadata cleanliness, and re-runs pattern checks.
-   - Automated verification is **not** an absolute guarantee against every form of sensitive information (e.g., handwritten notes, low-contrast scans missed by OCR, complex vector drawings, or unextracted binary OLE objects).
+1. **IndicShield Automated Verification Scope (No Absolute Guarantee)**:
+   - Automated detection and redaction verification are **not** an absolute privacy guarantee. Verification reopens the exported file, extracts searchable text (plus local OCR on image-only PDF pages), checks metadata cleanliness, and re-runs pattern checks.
+   - Automated checks cannot guarantee detection or removal of handwritten notes, low-contrast scans missed by OCR, complex vector drawings, or unextracted binary OLE objects. Operators must visually inspect exported files before external distribution.
+   - Redacted outputs are isolated local artifacts; verified files with `passed=False` block original-format `kind=redacted` downloads (`409 Conflict`) and direct users to sanitized `.txt` exports.
 2. **DOCX Complex Structures**:
    - Redaction processes body paragraphs, multi-run formatted spans, hyperlinks, tables, and headers/footers, and strips core metadata and `word/comments.xml`.
    - If tracked changes (`<w:ins>`/`<w:del>`), floating text boxes (`<w:txbxContent>`), hidden text (`<w:vanish/>`), or embedded binary OLE objects cause any selected sensitive string to remain in raw DOCX XML, verification fails (`passed=False`), original-format `kind=redacted` export is rejected with HTTP `409 Conflict`, and the user is directed to the sanitized `.txt` export (`kind=sanitized_txt`).
@@ -47,6 +48,11 @@
    - Any findings deselected by the reviewer (such as `checksum_invalid` Aadhaar candidates) are explicitly flagged in `verification.warnings`.
 4. **Multilingual NER Coverage**:
    - Empirical evaluation confirmed that neither `en_core_web_sm` nor `xx_ent_wiki_sm` provides reliable Hindi or Tamil contextual NER (`xx_ent_wiki_sm` returned zero entities on Tamil and mislabeled Hindi names). Therefore, local Presidio + spaCy NER (`en_core_web_sm`) is scoped to English text, while Hindi and Tamil documents use deterministic pattern/checksum rules (`AADHAAR`, `PAN`, `IFSC`, `INDIAN_MOBILE`, `EMAIL`, `BANK_ACCOUNT`) and explicit Unicode context-label rules (`नाम:`, `पता:`, `பெயர்:`, `முகவரி:`).
-5. **Local Extractive RAG & Meeting Minutes**:
-   - Default `LocalExtractiveLLMProvider` and `LocalEmbeddingProvider` operate deterministically without external LLMs; semantic paraphrasing requires enabling `EMBEDDING_PROVIDER=sentence_transformers` (e.g., `BAAI/bge-small-en-v1.5`) or an explicit local `ollama` model.
+5. **Local Extractive RAG, Experimental Ollama & Meeting Minutes**:
+   - Default `LocalExtractiveLLMProvider` and `LocalEmbeddingProvider` operate deterministically without external LLMs; semantic paraphrasing requires enabling `EMBEDDING_PROVIDER=sentence_transformers` (e.g., `BAAI/bge-small-en-v1.5`) or an optional local LLM.
+   - `LLM_PROVIDER=ollama` (`OllamaLLMProvider`) is disabled by default and marked **experimental / unverified live** in v1.0.0 because no live Ollama server was running during release verification.
    - Whisper STT does not perform speaker diarization; meeting action owners are assigned only when explicitly identified in the transcript.
+6. **Offline Isolation Verification Scope**:
+   - Automated offline release tests enforce `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, and in-process hooks on `socket.create_connection`, `socket.socket.connect`, `socket.getaddrinfo`, and `socket.gethostbyname` blocking all non-loopback targets. OS-level firewall/airgap isolation (`unshare -rn` / disconnected NIC) was not executed in this workstation verification run.
+7. **Platform Verification Scope**:
+   - Runtime verification (clean install, live AI execution, production browser QA, and full 69-test suite) was executed on **Windows 11 (`x86_64`)**. Linux shell scripts (`setup.sh` / `start.sh`) passed `bash -n` syntax validation; live **Fedora Linux** runtime execution remains pending.

@@ -2157,6 +2157,9 @@ function ShieldWorkspace() {
                 <p style={{ marginTop: '6px', color: 'var(--sub)', fontSize: '13px' }}>
                   {job.verification.summary}
                 </p>
+                <p style={{ marginTop: '6px', color: '#fde68a', fontSize: '12px' }}>
+                  Note: Automated PII detection and redaction are not an absolute privacy guarantee (e.g., handwritten notes, low-contrast scans, or opaque binary objects). Visually inspect exported files before distribution.
+                </p>
                 {job.verification.warnings.length > 0 && (
                   <ul style={{ margin: '8px 0 0', paddingLeft: '18px', fontSize: '12px', color: '#fde68a' }}>
                     {job.verification.warnings.map((w, i) => (

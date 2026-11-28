@@ -701,12 +701,13 @@ def verify_redacted_file(
             f"Verification passed for {output_format.upper()} export: all {selected_count} selected "
             f"sensitive value(s) are absent from extracted text"
             + (" and supported metadata was cleared." if metadata_cleared else ".")
+            + " Automated checks cover supported text/OCR/metadata only and are not an absolute privacy guarantee; visually inspect before release."
         )
     else:
         summary = (
             f"Verification flagged unresolved risk(s) in {output_format.upper()} export: "
             f"{len(residual_masked)} residual value(s) and {unmapped_count} unmapped term(s). "
-            "Automated checks inspect supported text/metadata only; review the sanitized TXT export or original file."
+            "Automated checks cover supported text/metadata only and are not an absolute privacy guarantee; use sanitized TXT or inspect the original file."
         )
 
     if valid_residual:

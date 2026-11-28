@@ -21,8 +21,8 @@ This document records the external open-source libraries and reference implement
 | **Local OCR (System Binary)** | Tesseract / `pytesseract` | https://github.com/tesseract-ocr/tesseract | Apache-2.0 | Optional OCR backend when `tesseract` is installed on system `PATH` |
 | **Vector Search** | `scikit-learn` & `numpy` | https://github.com/scikit-learn/scikit-learn | BSD-3-Clause | Default offline 256-dim character n-gram hashing embeddings in **Institutional RAG** |
 | **Optional Semantic Embeddings** | `sentence-transformers` (`BAAI/bge-small-en-v1.5`) | https://github.com/UKPLab/sentence-transformers | Apache-2.0 / MIT | Optional local 384-dim semantic embedding model (`EMBEDDING_PROVIDER=sentence_transformers`) |
-| **Optional Neural MT** | AI4Bharat IndicTrans2 | https://github.com/AI4Bharat/IndicTrans2 | MIT / CC-BY 4.0 | Optional local English $\leftrightarrow$ Indic neural translation (`TRANSLATION_PROVIDER=indictrans2`) |
-| **Optional Audio STT** | OpenAI Whisper | https://github.com/openai/whisper | MIT | Optional local speech-to-text with segment timestamps (`AUDIO_PROVIDER=whisper`) |
+| **Optional Neural MT** | AI4Bharat IndicTrans2 / `prajdabre/rotary-indictrans2-*` | https://github.com/AI4Bharat/IndicTrans2 | MIT | Optional local English $\leftrightarrow$ Indic neural translation (`TRANSLATION_PROVIDER=indictrans2`) |
+| **Optional Audio STT** | OpenAI Whisper (`base`) | https://github.com/openai/whisper | MIT | Optional local speech-to-text with segment timestamps (`AUDIO_PROVIDER=whisper`) |
 
 ---
 
@@ -44,5 +44,6 @@ This document records the external open-source libraries and reference implement
 
 ## 3. Licensing & Redistribution Notes
 
-- **PyMuPDF (AGPL-3.0)**: `pymupdf` is licensed under GNU AGPL-3.0 (or a commercial license from Artifex). Any redistribution or hosted network deployment of SYNORA with `pymupdf` enabled must comply with AGPL-3.0 source-disclosure obligations or obtain a commercial license.
-- **No Proprietary Cloud Runtime Dependencies**: No Gemini SDK, Google Generative AI, Vertex AI, or mandatory external paid APIs are used anywhere in SYNORA.
+* **Upstream Repository License**: SYNORA currently does not carry a project-wide `LICENSE` file in source control (`"private": true` in `package.json`). See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for verified per-package and model checkpoint licenses.
+* **PyMuPDF (`AGPL-3.0`)**: `pymupdf` (`v2.2`) is licensed under GNU AGPL-3.0 (or a commercial license from Artifex). Any redistribution or hosted network deployment of SYNORA with `pymupdf` enabled must comply with AGPL-3.0 source-disclosure obligations or obtain a commercial license.
+* **No Proprietary Cloud Runtime Dependencies**: No Gemini SDK, Google Generative AI, Vertex AI, or mandatory external paid APIs are used anywhere in SYNORA.

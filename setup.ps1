@@ -27,14 +27,27 @@ Write-Host "Installing base Python dependencies..."
 & $VenvPython -m pip install -r (Join-Path $BackendDir "requirements.txt")
 
 Write-Host "Checking local spaCy English NER model (en_core_web_sm)..."
-$hasSpacy = & $VenvPython -c "import spacy; print(int(spacy.util.is_package('en_core_web_sm')))" 2>$null
-if ($hasSpacy -ne "1") {
+& $VenvPython -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('en_core_web_sm') else 1)"
+if ($LASTEXITCODE -ne 0) {
     & $VenvPython -m spacy download en_core_web_sm
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to install spaCy model 'en_core_web_sm'."
+    }
 }
 
 if ($WithAI) {
     Write-Host "Installing optional AI packages (PyTorch, Transformers, Whisper, IndicTransToolkit)..."
     & $VenvPython -m pip install -r (Join-Path $BackendDir "requirements-ai.txt")
+    # Refresh current session PATH from Registry + WinGet FFmpeg packages before checking
+    $regPath = @(
+        [Environment]::GetEnvironmentVariable("Path", "Machine"),
+        [Environment]::GetEnvironmentVariable("Path", "User")
+    ) -join ";"
+    if ($regPath) { $env:Path = "$regPath;$env:Path" }
+    $wingetFfmpeg = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Recurse -Filter "ffmpeg.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($wingetFfmpeg -and ($env:Path -notlike "*$($wingetFfmpeg.DirectoryName)*")) {
+        $env:Path = "$($wingetFfmpeg.DirectoryName);$env:Path"
+    }
     if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
         Write-Warning "FFmpeg not found on PATH. Install via: winget install Gyan.FFmpeg"
     }

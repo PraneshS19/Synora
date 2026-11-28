@@ -134,6 +134,7 @@ class ShieldService:
         ]
 
         limitations = [
+            "Automated PII detection and redaction verification are NOT an absolute privacy guarantee. Visually inspect exported documents before sharing.",
             "Checksum or format validation verifies identifier structure only and is not proof of identity or legal authenticity.",
             "Original uploaded files are never modified; redactions are written to a separate sanitized export.",
         ]
