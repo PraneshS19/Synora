@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from app.services.storage import storage_service
 from app.services.extractor import DocumentExtractor
+from app.services.chunking import evidence_chunks
 from app.providers.embeddings import get_embedding_provider
 from app.providers.llm import get_llm_provider
 from app.utils import sanitize_error_message
@@ -72,8 +73,8 @@ class RagService:
             cursor = conn.cursor()
             cursor.execute(
                 """
-                INSERT INTO rag_collections (id, name, status, embedding_provider, embedding_dim, embedding_model)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO rag_collections (id, name, status, embedding_provider, embedding_dim, embedding_model, embedding_config)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     collection_id,
@@ -81,7 +82,8 @@ class RagService:
                     "indexing",
                     embedding_provider.provider_name,
                     embedding_provider.dimension,
-                    embedding_provider.model_name
+                    embedding_provider.model_name,
+                    embedding_provider.fingerprint,
                 )
             )
             for fid in file_ids:
@@ -94,6 +96,7 @@ class RagService:
         try:
             chunks_to_insert = []
             chunk_texts = []
+            seen_chunks = set()
 
             for file_rec in valid_files:
                 file_path = self.storage.get_file_path(file_rec["id"])
@@ -102,10 +105,15 @@ class RagService:
 
                 passages = DocumentExtractor.extract_from_path(file_path)
 
-                # Chunk passages if they are too long (> 800 characters)
+                # Byte budgets bound multilingual prompt cost, with modest
+                # word overlap so boundary facts remain together.
                 for passage in passages:
-                    for sub in self._split_long_text(passage.text, max_chars=800):
-                        chunk_id = str(uuid.uuid4())
+                    for sub in evidence_chunks(passage.text):
+                        identity = (file_rec["id"], passage.page, passage.section, sub)
+                        if identity in seen_chunks:
+                            continue
+                        seen_chunks.add(identity)
+                        chunk_id = str(uuid.uuid5(uuid.UUID(collection_id), json.dumps(identity, ensure_ascii=False)))
                         chunks_to_insert.append({
                             "id": chunk_id,
                             "file_id": file_rec["id"],
@@ -182,6 +190,7 @@ class RagService:
             cursor.execute("DELETE FROM rag_chunks WHERE collection_id = ?", (collection_id,))
             cursor.execute("DELETE FROM rag_collection_files WHERE collection_id = ?", (collection_id,))
             cursor.execute("DELETE FROM rag_collections WHERE id = ?", (collection_id,))
+            cursor.execute("DELETE FROM rag_conversations WHERE collection_id = ?", (collection_id,))
             conn.commit()
         return True
 
@@ -208,7 +217,7 @@ class RagService:
                 embeddingDim=col["embedding_dim"] if "embedding_dim" in col_keys else None
             )
 
-    def answer_question(self, collection_id: str, question: str) -> QuestionResponse:
+    def retrieval_inputs(self, collection_id: str, max_rows: int | None = None):
         col = self.get_collection(collection_id)
         if not col:
             raise HTTPException(status_code=404, detail="Collection not found.")
@@ -221,7 +230,7 @@ class RagService:
             cursor.execute(
                 """
                 SELECT rc.id, rc.file_id, uf.original_name, rc.page_number, rc.section_title, rc.text,
-                       rc.embedding_json, collections.embedding_model
+                       rc.embedding_json, collections.embedding_model, collections.embedding_config
                 FROM rag_chunks rc
                 JOIN uploaded_files uf ON rc.file_id = uf.id
                 JOIN rag_collections collections ON rc.collection_id = collections.id
@@ -229,22 +238,17 @@ class RagService:
                 """,
                 (collection_id,)
             )
-            rows = cursor.fetchall()
-
-        if not rows:
-            return QuestionResponse(
-                answer="No documents or passages were indexed in this collection.",
-                citations=[],
-                evidenceFound=False
-            )
+            rows = cursor.fetchmany(max_rows) if max_rows is not None else cursor.fetchall()
 
         # Verify embedding model compatibility before calculating similarities
         embedding_provider = get_embedding_provider()
-        stored_model = rows[0]["embedding_model"]
+        stored_model = rows[0]["embedding_model"] if rows else None
+        stored_config = rows[0]["embedding_config"] if rows else None
         if (
             (col.embeddingDim and embedding_provider.dimension != col.embeddingDim)
             or (stored_model and embedding_provider.model_name != stored_model)
             or (col.embeddingProvider and embedding_provider.provider_name != col.embeddingProvider)
+            or (stored_config and stored_config != embedding_provider.fingerprint)
         ):
             raise HTTPException(
                 status_code=409,
@@ -255,6 +259,17 @@ class RagService:
                     f"Switch EMBEDDING_PROVIDER back to '{col.embeddingProvider}' or rebuild the collection index."
                 )
             )
+        return col, [dict(row) for row in rows], embedding_provider
+
+    def answer_question(self, collection_id: str, question: str, processing_mode: str = "standard",
+                        conversation_id: str | None = None, retrieval_mode: str = "hybrid", cancel=None) -> QuestionResponse:
+        if processing_mode == "enhanced":
+            from app.services.enhanced_rag import answer_enhanced
+            return answer_enhanced(self, collection_id, question, conversation_id, retrieval_mode, cancel)
+        col, rows, embedding_provider = self.retrieval_inputs(collection_id)
+        if not rows:
+            return QuestionResponse(answer="No documents or passages were indexed in this collection.",
+                                    citations=[], evidenceFound=False)
 
         # Calculate cosine similarity
         q_emb = np.array(embedding_provider.embed_query(question))

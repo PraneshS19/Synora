@@ -1,3 +1,34 @@
+export type ProcessingMode = 'standard' | 'enhanced'
+export type SourceEvidence = { evidenceId: string; quote: string; timestamp?: string }
+export type ProcessingInfo = {
+  requestedMode: ProcessingMode
+  actualMode: ProcessingMode
+  provider: string
+  model: string | null
+  revision: string | null
+  fallback: boolean
+  fallbackReason: string | null
+  warnings: string[]
+}
+export type LocalModel = {
+  key: string
+  id: string
+  runtime: 'ollama' | 'openai_compatible'
+  revision: string | null
+  compatible: boolean
+  verifiable: boolean
+  capabilities: string[]
+  reason: string | null
+  loaded: boolean
+}
+export type ModelInventory = {
+  models: LocalModel[]
+  selectedKey: string | null
+  ready: boolean
+  busy: boolean
+  message: string
+}
+
 export type UploadedFile = {
   id: string
   name: string
@@ -39,6 +70,9 @@ export type QuestionResponse = {
   citations: Citation[]
   evidenceFound: boolean
   providerUsed?: string
+  processing?: ProcessingInfo
+  conversationId?: string | null
+  uncertainties?: string[]
 }
 
 export type DiffToken = {
@@ -193,12 +227,14 @@ export type DiscussionTopic = {
   topic: string
   points: string[]
   timestamp?: string
+  sourceEvidence?: SourceEvidence[]
 }
 
 export type MeetingDecision = {
   decision: string
   status: 'agreed' | 'pending'
   evidence?: string
+  sourceEvidence?: SourceEvidence[]
 }
 
 export type ActionItem = {
@@ -206,6 +242,7 @@ export type ActionItem = {
   owner?: string | null
   dueDate?: string | null
   uncertain: boolean
+  sourceEvidence?: SourceEvidence[]
 }
 
 export type MeetingDraft = {
@@ -215,6 +252,7 @@ export type MeetingDraft = {
   decisions: MeetingDecision[]
   actionItems: ActionItem[]
   uncertainties: string[]
+  summaryEvidence?: SourceEvidence[]
 }
 
 export type MeetingJob = {
@@ -229,6 +267,7 @@ export type MeetingJob = {
   limitations: string[]
   error?: string
   providerUsed?: string
+  processing?: ProcessingInfo
 }
 
 export type TranscribeAudioResponse = {
@@ -242,7 +281,8 @@ const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '')
 async function safeFetch(url: string, options?: RequestInit): Promise<Response> {
   try {
     return await fetch(url, options)
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
     throw new Error(
       `Unable to reach the backend API. Please ensure the FastAPI backend is running on http://127.0.0.1:8000 (open a separate PowerShell window and run 'python run.py' inside the backend directory).`
     )
@@ -357,13 +397,30 @@ export async function createCollection(name: string, fileIds: string[]): Promise
   return handleResponse<Collection>(res)
 }
 
-export async function askQuestion(collectionId: string, question: string): Promise<QuestionResponse> {
+export async function askQuestion(collectionId: string, question: string,
+  options: { processingMode?: ProcessingMode; conversationId?: string | null } = {},
+  signal?: AbortSignal): Promise<QuestionResponse> {
   const res = await safeFetch(`${API_BASE}/rag/collections/${collectionId}/questions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify({ question, ...options }),
+    signal,
   })
   return handleResponse<QuestionResponse>(res)
+}
+
+export async function listLocalModels(refresh = false, signal?: AbortSignal): Promise<ModelInventory> {
+  return handleResponse<ModelInventory>(await safeFetch(`${API_BASE}/ai/models?refresh=${refresh}`, { signal }))
+}
+
+export async function selectLocalModel(key: string): Promise<ModelInventory> {
+  return handleResponse<ModelInventory>(await safeFetch(`${API_BASE}/ai/model`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }),
+  }))
+}
+
+export async function resetConversation(collectionId: string, conversationId: string): Promise<void> {
+  await handleResponse(await safeFetch(`${API_BASE}/rag/collections/${collectionId}/conversations/${conversationId}`, { method: 'DELETE' }))
 }
 
 // ==========================================
@@ -487,11 +544,13 @@ export async function createMeetingJob(params: {
   audioFileIds?: string[]
   meetingTitle?: string
   rawTranscriptText?: string
-}): Promise<MeetingJob> {
+  processingMode?: ProcessingMode
+}, signal?: AbortSignal): Promise<MeetingJob> {
   const res = await safeFetch(`${API_BASE}/meetings/jobs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
+    signal,
   })
   return handleResponse<MeetingJob>(res)
 }

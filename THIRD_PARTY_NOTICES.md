@@ -31,7 +31,7 @@ Versions recorded from the clean release verification environment; the dependenc
 | `en_core_web_sm` | `3.8.0` | MIT | English spaCy statistical NER model |
 | `scikit-learn` | `1.9.1` | BSD-3-Clause | Local 256-dim `HashingVectorizer` in RAG |
 | `numpy` | `2.4.6` | BSD-3-Clause / multi-permissive | Vector math |
-| `httpx` | `0.29.0` | BSD-3-Clause | HTTP transport for API regression tests |
+| `httpx` | `0.29.0` | BSD-3-Clause | Local inference HTTP transport and API regression tests |
 | `torch` *(optional AI)* | `2.15.0` | BSD-3-Clause / Apache-2.0 / multi-permissive | Tensor runtime for IndicTrans2, BGE, Whisper |
 | `transformers` *(optional AI)* | `5.24.1` | Apache-2.0 | Seq2Seq model loading for IndicTrans2 |
 | `huggingface-hub` *(optional AI)* | `2.5.0` | Apache-2.0 | Explicit local cache snapshots |
@@ -50,12 +50,16 @@ Versions recorded from the clean release verification environment; the dependenc
 | `BAAI/bge-small-en-v1.5` | **MIT** | Hugging Face (`FlagOpen` / `BAAI`) | Optional 384-dim semantic embedding model (`EMBEDDING_PROVIDER=sentence_transformers`) |
 | `openai/whisper` (`base`) | **MIT** | OpenAI Whisper cache (`~/.cache/whisper`) | Optional local audio transcription (`AUDIO_PROVIDER=whisper`) |
 | `en_core_web_sm` (`3.8.0`) | **MIT** | Explosion AI / spaCy | Offline English NER in IndicShield |
+| `Qwen3-4B-Thinking-2507` (`qwen3:4b`, Q4_K_M) | **Apache-2.0** | [Qwen license](https://huggingface.co/Qwen/Qwen3-4B-Thinking-2507/blob/main/LICENSE) | Existing Ollama artifact reused for local generation; weights are not distributed with SYNORA |
+| `Qwen3.5-9B-Uncensored-HauhauCS-Aggressive` (Q4_K_M) | **Apache-2.0**, as declared by its publisher | [HauhauCS model card](https://huggingface.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive) | Existing alternate model used for local runtime switching and inference checks; not bundled |
 
 ---
 
 ## 4. External System Binary Notice
 
 * **FFmpeg** runs as an external process for upload checks and ForumNotes decoding. Its license depends on the installed binary build. SYNORA uses the workstation installation.
+* **Ollama 0.40.18** is a separately installed HTTP inference server, [MIT licensed](https://github.com/ollama/ollama/blob/main/LICENSE). Its dependencies and model licenses retain their own terms. SYNORA does not bundle it.
+* **LM Studio** is separately installed software governed by [its application terms](https://lmstudio.ai/app-terms). The [lms CLI](https://github.com/lmstudio-ai/lms/blob/main/LICENSE) has its own MIT license; this does not make the desktop application MIT licensed. SYNORA uses its loopback OpenAI-compatible API and bundles neither application nor CLI.
 
 ## 5. Retained IndicTrans2 Code
 

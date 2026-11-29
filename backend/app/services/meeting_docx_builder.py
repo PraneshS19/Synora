@@ -258,6 +258,29 @@ def build_meeting_docx(draft: MeetingDraft, job: Optional[MeetingJobResponse] = 
                 run.font.size = Pt(9.5)
                 run.font.color.rgb = RGBColor(0x78, 0x35, 0x0F)
 
+    references = list(draft.summaryEvidence)
+    for finding in [*draft.discussions, *draft.decisions, *draft.actionItems]:
+        references.extend(finding.sourceEvidence)
+    if references:
+        doc.add_heading("Source Evidence", level=1)
+        doc.add_paragraph("Quotations retained from generation. Review their relevance after manual edits.")
+        seen = set()
+        for reference in references:
+            key = (reference.get("evidenceId", ""), reference.get("quote", ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            location = reference.get("timestamp") or reference.get("evidenceId", "")
+            doc.add_paragraph(f"{location}: {reference.get('quote', '')}", style="List Bullet")
+    if job and job.processing:
+        processing = job.processing
+        label = f"Processing: {processing.actualMode}; provider: {processing.provider}"
+        if processing.model:
+            label += f"; model: {processing.model}"
+        doc.add_paragraph(label)
+        if processing.fallback:
+            doc.add_paragraph("Enhanced generation fell back: " + (processing.fallbackReason or "Unavailable"))
+
     # 9. Institutional Review Notice Footer
     doc.add_paragraph().paragraph_format.space_before = Pt(16)
     foot_p = doc.add_paragraph()

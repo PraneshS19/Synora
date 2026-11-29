@@ -19,6 +19,7 @@ from app.models.schemas import (
     ActionItem,
     TranscribeAudioResponse,
 )
+from app.models.ai import ProcessingInfo
 
 class MeetingService:
     def __init__(self):
@@ -61,7 +62,9 @@ class MeetingService:
         transcript_file_ids: list[str],
         audio_file_ids: list[str],
         meeting_title: Optional[str] = None,
-        raw_transcript_text: Optional[str] = None
+        raw_transcript_text: Optional[str] = None,
+        processing_mode: str = "standard",
+        cancel=None,
     ) -> MeetingJobResponse:
         job_id = str(uuid.uuid4())
 
@@ -88,15 +91,16 @@ class MeetingService:
                 if rec and not audio_file_name:
                     audio_file_name = rec["original_name"]
 
+        processing = ProcessingInfo(requestedMode=processing_mode)
         # Record initial job
         with self.storage._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """
-                INSERT INTO meeting_jobs (id, status, source_type, draft_json, error, transcript, audio_file_name)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO meeting_jobs (id, status, source_type, draft_json, error, transcript, audio_file_name, processing_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (job_id, "processing", source_type, None, None, None, audio_file_name)
+                (job_id, "processing", source_type, None, None, None, audio_file_name, processing.model_dump_json())
             )
             conn.commit()
 
@@ -148,14 +152,26 @@ class MeetingService:
                 raise RuntimeError("No readable speech or text was extracted to generate minutes.")
 
             # Generate draft minutes
-            draft = self._generate_draft(full_transcript, meeting_title)
+            if processing_mode == "enhanced":
+                from app.services.enhanced_meetings import generate_meeting
+                from app.services.grounding import GroundingError
+                from app.providers.local_ai import InferenceError
+                try:
+                    draft, processing = generate_meeting(full_transcript, meeting_title, cancel)
+                except (InferenceError, GroundingError) as exc:
+                    if cancel is not None and cancel.is_set():
+                        raise HTTPException(status_code=499, detail="Meeting analysis cancelled.") from exc
+                    draft = self._generate_draft(full_transcript, meeting_title)
+                    processing = ProcessingInfo(requestedMode="enhanced", fallback=True, fallbackReason=str(exc))
+            else:
+                draft = self._generate_draft(full_transcript, meeting_title)
             draft_json = json.dumps(draft.model_dump())
 
             with self.storage._get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "UPDATE meeting_jobs SET status = 'completed', draft_json = ?, transcript = ?, audio_file_name = ? WHERE id = ?",
-                    (draft_json, full_transcript, audio_file_name, job_id)
+                    "UPDATE meeting_jobs SET status = 'completed', draft_json = ?, transcript = ?, audio_file_name = ?, processing_json = ? WHERE id = ?",
+                    (draft_json, full_transcript, audio_file_name, processing.model_dump_json(), job_id)
                 )
                 conn.commit()
 
@@ -166,7 +182,8 @@ class MeetingService:
                 draft=draft,
                 transcript=full_transcript,
                 audioFileName=audio_file_name,
-                providerUsed=settings.AUDIO_PROVIDER if audio_file_ids else None
+                providerUsed=settings.AUDIO_PROVIDER if audio_file_ids else None,
+                processing=processing,
             )
 
         except Exception as e:
@@ -177,11 +194,13 @@ class MeetingService:
             with self.storage._get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "UPDATE meeting_jobs SET status = 'failed', error = ? WHERE id = ?",
-                    (err_msg, job_id)
+                    "UPDATE meeting_jobs SET status = 'failed', error = ?, processing_json = ? WHERE id = ?",
+                    (err_msg, processing.model_dump_json(), job_id)
                 )
                 conn.commit()
 
+            if isinstance(e, HTTPException) and e.status_code == 499:
+                raise
             return MeetingJobResponse(
                 id=job_id,
                 status="failed",
@@ -190,6 +209,7 @@ class MeetingService:
                 transcript=None,
                 audioFileName=audio_file_name,
                 error=err_msg,
+                processing=processing,
                 providerUsed=settings.AUDIO_PROVIDER if audio_file_ids else None
             )
 
@@ -254,8 +274,20 @@ class MeetingService:
             t_lower = text.lower().strip()
             return any(re.search(pat, t_lower) for pat in PLEASANTRY_PATTERNS) or len(t_lower) < 12
 
+        def _decision_status(text: str) -> Optional[str]:
+            matches = [match for pattern in DECISION_PATTERNS if (match := re.search(pattern, text.lower()))]
+            if not matches:
+                return None
+            first = min(matches, key=lambda match: (match.start(), match.end()))
+            prefix = text[:first.end()]
+            # Scope qualification to the first decision phrase: "we agreed not
+            # to allow ..." is an agreement, but "we have not approved ..."
+            # and "no budget was approved" cannot become agreed decisions.
+            qualified = re.search(r"\b(?:no|not|never|might|could|would|should|pending|proposed|tentative|unconfirmed)\b|n't\b", prefix, re.I)
+            return "pending" if qualified else "agreed"
+
         def _is_decision(text: str) -> bool:
-            return any(re.search(pat, text.lower()) for pat in DECISION_PATTERNS)
+            return _decision_status(text) is not None
 
         def _is_action(text: str) -> bool:
             t_lower = text.lower()
@@ -324,7 +356,7 @@ class MeetingService:
                 if not any(d.decision.lower() == clean_d.lower() for d in decisions):
                     decisions.append(MeetingDecision(
                         decision=clean_d,
-                        status="agreed",
+                        status=_decision_status(s),
                         evidence=f"Stated by {spk}" if spk else "Identified in transcript"
                     ))
 
@@ -462,7 +494,12 @@ class MeetingService:
                 summary_parts.append("Key discussions addressed: " + "; ".join(discussions_raised[:3]) + ".")
 
             if decisions:
-                summary_parts.append("Decisions finalized: " + "; ".join([d.decision for d in decisions]) + ".")
+                agreed = [decision.decision for decision in decisions if decision.status == "agreed"]
+                pending = [decision.decision for decision in decisions if decision.status == "pending"]
+                if agreed:
+                    summary_parts.append("Decisions finalized: " + "; ".join(agreed) + ".")
+                if pending:
+                    summary_parts.append("Decision statements requiring review: " + "; ".join(pending) + ".")
 
             if action_items:
                 act_summary = [
@@ -510,6 +547,7 @@ class MeetingService:
                 createdAt=created_at,
                 updatedAt=updated_at,
                 error=row["error"],
+                processing=ProcessingInfo.model_validate_json(row["processing_json"]) if row["processing_json"] else ProcessingInfo(),
                 providerUsed=settings.AUDIO_PROVIDER if audio_file_name else None
             )
 
@@ -543,6 +581,7 @@ class MeetingService:
                 createdAt=created_at,
                 updatedAt=updated_at,
                 error=row["error"],
+                processing=ProcessingInfo.model_validate_json(row["processing_json"]) if row["processing_json"] else ProcessingInfo(),
                 providerUsed=settings.AUDIO_PROVIDER if audio_file_name else None
             )
 
@@ -584,6 +623,7 @@ class MeetingService:
                     createdAt=created_at,
                     updatedAt=updated_at,
                     error=row["error"],
+                    processing=ProcessingInfo.model_validate_json(row["processing_json"]) if row["processing_json"] else ProcessingInfo(),
                     providerUsed=settings.AUDIO_PROVIDER if audio_file_name else None
                 ))
             return jobs

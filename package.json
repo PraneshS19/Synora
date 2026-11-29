@@ -1,13 +1,14 @@
 {
   "name": "synora-frontend",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -p tsconfig.app.json --noEmit --noUnusedLocals"
+    "typecheck": "tsc -p tsconfig.app.json --noEmit --noUnusedLocals",
+    "test:frontend": "node --test tests/dev-server-security.test.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "6.1.2",

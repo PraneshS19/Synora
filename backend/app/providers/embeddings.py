@@ -1,4 +1,8 @@
 from abc import ABC, abstractmethod
+import hashlib
+import json
+from pathlib import Path
+import re
 import threading
 import numpy as np
 from app.config import settings
@@ -11,6 +15,15 @@ class EmbeddingProvider(ABC):
     provider_name: str = "base"
     model_name: str = "base"
     dimension: int = 0
+    revision: str = ""
+    query_prefix: str = ""
+
+    @property
+    def fingerprint(self) -> str:
+        return json.dumps({"model": self.model_name, "revision": self.revision,
+                           "dimension": self.dimension, "normalized": True,
+                           "query_prefix": self.query_prefix,
+                           "prompts": getattr(self, "prompts", {})}, sort_keys=True)
 
     @abstractmethod
     def embed_query(self, text: str) -> list[float]:
@@ -74,43 +87,57 @@ class SentenceTransformersEmbeddingProvider(EmbeddingProvider):
             ) from exc
 
         target_model = model_name or settings.SENTENCE_TRANSFORMER_MODEL
-        if target_model != "BAAI/bge-small-en-v1.5":
-            raise ValueError("Semantic embeddings require the supported pinned BGE-small checkpoint.")
-        device = "cpu"
-        try:
-            import torch
-            if torch.cuda.is_available():
-                device = "cuda"
-        except Exception:
-            device = "cpu"
+        revision = settings.SENTENCE_TRANSFORMER_REVISION or (
+            "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a" if target_model == "BAAI/bge-small-en-v1.5" else "")
+        if not re.fullmatch(r"[a-f0-9]{40}", revision):
+            raise ValueError("Configure an exact reviewed Sentence Transformers revision.")
 
         try:
+            from huggingface_hub import snapshot_download
+
+            snapshot = Path(snapshot_download(target_model, revision=revision, local_files_only=True))
+            modules = json.loads((snapshot / "modules.json").read_text(encoding="utf-8"))
+            allowed = {"sentence_transformers.models." + name for name in
+                       ("Transformer", "Pooling", "Normalize", "Dense", "WeightedLayerPooling")}
+            if not modules or not any(m.get("type") == "sentence_transformers.models.Pooling" for m in modules):
+                raise ValueError("A supported sentence-pooling pipeline is required.")
+            for module in modules:
+                if module.get("type") not in allowed or not (snapshot / module.get("path", "")).resolve().is_relative_to(snapshot.resolve()):
+                    raise ValueError("Custom or external embedding modules are not permitted.")
             self._model = SentenceTransformer(
-                target_model, device=device, local_files_only=True, trust_remote_code=False,
-                revision="5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+                str(snapshot), device="cpu", local_files_only=True, trust_remote_code=False,
                 model_kwargs={"attn_implementation": "eager"},
             )
         except Exception as exc:
             raise RuntimeError(
-                f"Local weights for '{target_model}' were not found in the HuggingFace cache. "
-                f"Pre-download them or set EMBEDDING_PROVIDER=local. ({exc})"
+                "The configured embedding snapshot is unavailable or incompatible locally. "
+                "Prepare the reviewed snapshot explicitly or select EMBEDDING_PROVIDER=local."
             ) from exc
 
         self.provider_name = "sentence_transformers"
         self.model_name = target_model
+        self.revision = revision
+        self.query_prefix = settings.SENTENCE_TRANSFORMER_QUERY_PREFIX
+        self.prompts = dict(getattr(self._model, "prompts", {}))
         dim_fn = getattr(self._model, "get_embedding_dimension", None) or getattr(
             self._model, "get_sentence_embedding_dimension", None
         )
-        self.dimension = int((dim_fn() if dim_fn else None) or 384)
+        dimension = dim_fn() if dim_fn else None
+        if not isinstance(dimension, int) or dimension < 1:
+            raise ValueError("The embedding pipeline did not expose a valid vector dimension.")
+        self.dimension = dimension
 
     def embed_query(self, text: str) -> list[float]:
-        vec = self._model.encode([text], normalize_embeddings=True)[0]
+        if self.query_prefix:
+            vec = self._model.encode([self.query_prefix + text], prompt="", normalize_embeddings=True)[0]
+        else:
+            vec = self._model.encode_query([text], normalize_embeddings=True)[0]
         return vec.tolist()
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        vecs = self._model.encode(texts, batch_size=32, normalize_embeddings=True)
+        vecs = self._model.encode_document(texts, batch_size=32, normalize_embeddings=True)
         return [v.tolist() for v in vecs]
 
 
@@ -122,9 +149,15 @@ def get_embedding_provider() -> EmbeddingProvider:
                 _EMBEDDER_CACHE["local"] = LocalEmbeddingProvider()
             return _EMBEDDER_CACHE["local"]
     elif provider_name in ("sentence_transformers", "bge-small", "bge"):
-        key = f"st:{settings.SENTENCE_TRANSFORMER_MODEL}"
+        key = "st:" + hashlib.sha256(repr((settings.SENTENCE_TRANSFORMER_MODEL,
+            settings.SENTENCE_TRANSFORMER_REVISION, settings.SENTENCE_TRANSFORMER_QUERY_PREFIX)).encode()).hexdigest()
         with _EMBEDDER_LOCK:
             if key not in _EMBEDDER_CACHE:
+                # Keep one owned semantic model; in-flight callers retain their
+                # own references. No external inference-server model is unloaded.
+                for old_key in list(_EMBEDDER_CACHE):
+                    if old_key.startswith("st:"):
+                        del _EMBEDDER_CACHE[old_key]
                 _EMBEDDER_CACHE[key] = SentenceTransformersEmbeddingProvider(settings.SENTENCE_TRANSFORMER_MODEL)
             return _EMBEDDER_CACHE[key]
     else:

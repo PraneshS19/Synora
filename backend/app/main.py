@@ -15,6 +15,11 @@ from app.services.change_service import change_service
 from app.services.change_report_builder import build_change_report
 from app.services.shield_service import shield_service
 from app.utils import refresh_windows_ffmpeg_path, safe_download_filename
+from app.models.ai import ModelInventory, SelectModelRequest
+from app.runtime.model_manager import model_manager
+from app.runtime.requests import run_cancellable
+from app.providers.local_ai import InferenceError
+from starlette.concurrency import run_in_threadpool
 
 refresh_windows_ffmpeg_path()
 from app.models.schemas import (
@@ -43,7 +48,7 @@ from app.models.schemas import (
 
 app = FastAPI(
     title="SYNORA Institutional Intelligence API",
-    version="1.0.0",
+    version="2.0.0",
     description="Local-first backend services for ChangeLens, Institutional RAG, IndicShield, IndicTranslate, and ForumNotes.",
 )
 
@@ -95,10 +100,14 @@ def health_check():
         if (shutil.which("tesseract") and _has_pkg("pytesseract"))
         else ("rapidocr" if _has_pkg("rapidocr_onnxruntime") else "none")
     )
+    inventory = model_manager.inventory()
+    from app.providers.embeddings import _EMBEDDER_CACHE
+    from app.providers.audio import _WHISPER_MODEL_CACHE
+    from app.providers.translation import _INDICTRANS2_CACHE
 
     return HealthResponse(
         status="ok",
-        version="1.0.0",
+        version="2.0.0",
         modules=["change", "rag", "shield", "translate", "meeting"],
         providers={
             "change": "difflib-structural",
@@ -116,6 +125,14 @@ def health_check():
             "sentenceTransformers": _has_pkg("sentence_transformers"),
             "ffmpeg": bool(shutil.which("ffmpeg")),
             "whisper": _has_pkg("whisper") and bool(shutil.which("ffmpeg")),
+            "localGeneration": inventory.ready,
+        },
+        readiness={
+            "generation": "busy" if inventory.busy else ("available" if inventory.ready else "unavailable"),
+            "generationDetail": inventory.message,
+            "embeddings": "loaded" if _EMBEDDER_CACHE else "not_loaded",
+            "translation": "loaded" if _INDICTRANS2_CACHE else "not_loaded",
+            "audio": "loaded" if _WHISPER_MODEL_CACHE else "not_loaded",
         },
     )
 
@@ -225,8 +242,34 @@ def delete_rag_collection(collection_id: str):
 
 
 @app.post("/api/rag/collections/{collection_id}/questions", response_model=QuestionResponse)
-def ask_rag_question(collection_id: str, req: QuestionRequest):
-    return rag_service.answer_question(collection_id=collection_id, question=req.question)
+async def ask_rag_question(collection_id: str, req: QuestionRequest, request: Request):
+    if req.processingMode == "enhanced":
+        return await run_cancellable(request, lambda cancel: rag_service.answer_question(
+            collection_id, req.question, req.processingMode, req.conversationId, req.retrievalMode, cancel))
+    return await run_in_threadpool(rag_service.answer_question, collection_id, req.question)
+
+
+@app.delete("/api/rag/collections/{collection_id}/conversations/{conversation_id}")
+def reset_rag_conversation(collection_id: str, conversation_id: str):
+    with storage_service._get_connection() as conn:
+        changed = conn.execute("DELETE FROM rag_conversations WHERE id=? AND collection_id=?",
+                               (conversation_id, collection_id)).rowcount
+        if not changed:
+            raise HTTPException(status_code=404, detail="Conversation not found in this collection.")
+    return {"deleted": True}
+
+
+@app.get("/api/ai/models", response_model=ModelInventory)
+def list_local_models(refresh: bool = False):
+    return model_manager.inventory(refresh)
+
+
+@app.put("/api/ai/model", response_model=ModelInventory)
+def select_local_model(req: SelectModelRequest):
+    try:
+        return model_manager.select(req.key)
+    except InferenceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 # ==========================================
@@ -373,13 +416,19 @@ def transcribe_audio(req: TranscribeAudioRequest):
 
 
 @app.post("/api/meetings/jobs", response_model=MeetingJobResponse)
-def create_meeting_job(req: CreateMeetingJobRequest):
-    return meeting_service.create_job(
-        transcript_file_ids=req.transcriptFileIds,
-        audio_file_ids=req.audioFileIds,
-        meeting_title=req.meetingTitle,
-        raw_transcript_text=req.rawTranscriptText,
-    )
+async def create_meeting_job(req: CreateMeetingJobRequest, request: Request):
+    def create(cancel=None):
+        return meeting_service.create_job(
+            transcript_file_ids=req.transcriptFileIds,
+            audio_file_ids=req.audioFileIds,
+            meeting_title=req.meetingTitle,
+            raw_transcript_text=req.rawTranscriptText,
+            processing_mode=req.processingMode,
+            cancel=cancel,
+        )
+    if req.processingMode == "enhanced":
+        return await run_cancellable(request, create)
+    return await run_in_threadpool(create)
 
 
 @app.get("/api/meetings/jobs", response_model=list[MeetingJobResponse])
