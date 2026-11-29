@@ -30,6 +30,7 @@ htmlcov/
 *.db-wal
 *.db-shm
 *.pt
+*.gguf
 *.safetensors
 *.onnx
 .cache/
@@ -37,6 +38,8 @@ backend/data/
 *.db-journal
 *.bin
 models/
+!backend/app/models/
+!backend/app/models/*.py
 **/models--*/
 *.log
 .synora-audit/

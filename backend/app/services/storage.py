@@ -45,6 +45,11 @@ class StorageService:
     def _init_db(self):
         with self._get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute("CREATE TABLE IF NOT EXISTS app_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            cursor.execute("""CREATE TABLE IF NOT EXISTS rag_conversations (
+                id TEXT PRIMARY KEY, collection_id TEXT NOT NULL,
+                questions_json TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0
+            )""")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS uploaded_files (
                     id TEXT PRIMARY KEY,
@@ -72,6 +77,7 @@ class StorageService:
                 ("embedding_provider", "TEXT"),
                 ("embedding_dim", "INTEGER"),
                 ("embedding_model", "TEXT"),
+                ("embedding_config", "TEXT"),
             ]:
                 try:
                     cursor.execute(f"ALTER TABLE rag_collections ADD COLUMN {col_name} {col_type}")
@@ -135,6 +141,7 @@ class StorageService:
                 ("transcript", "TEXT"),
                 ("audio_file_name", "TEXT"),
                 ("updated_at", "TIMESTAMP"),
+                ("processing_json", "TEXT"),
             ]:
                 try:
                     cursor.execute(

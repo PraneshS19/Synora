@@ -1,4 +1,3 @@
-import os
 import shutil
 import pytest
 from app.config import settings
@@ -10,6 +9,36 @@ from app.providers.audio import WhisperAudioProvider
 # These tests exercise REAL model calls and check external dependencies.
 # They are kept strictly separate from the local fallback test suite (test_api.py).
 # ==============================================================================
+
+def test_live_bge_hybrid_improves_opaque_reference_retrieval(monkeypatch):
+    import json
+    from app.providers.embeddings import get_embedding_provider
+    from app.services.enhanced_rag import hybrid_candidates
+    from tests.test_hybrid_evaluation import REFERENCE_DOCUMENTS
+
+    pytest.importorskip("sentence_transformers")
+    from huggingface_hub import snapshot_download
+    revision = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
+    try:
+        snapshot_download("BAAI/bge-small-en-v1.5", revision=revision, local_files_only=True)
+    except OSError:
+        pytest.skip("Prepare the reviewed BGE-small snapshot for live retrieval evaluation.")
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "sentence_transformers")
+    monkeypatch.setattr(settings, "SENTENCE_TRANSFORMER_MODEL", "BAAI/bge-small-en-v1.5")
+    monkeypatch.setattr(settings, "SENTENCE_TRANSFORMER_REVISION", revision)
+    monkeypatch.setattr(settings, "SENTENCE_TRANSFORMER_QUERY_PREFIX", "")
+    provider = get_embedding_provider()
+    vectors = provider.embed_documents(list(REFERENCE_DOCUMENTS.values()))
+    rows = [{"id": identity, "text": text, "embedding_json": json.dumps(vector)}
+            for (identity, text), vector in zip(REFERENCE_DOCUMENTS.items(), vectors)]
+    hits = {"dense": 0, "hybrid": 0}
+    for identity in REFERENCE_DOCUMENTS:
+        question = f"Under circular {identity}, what is the submission period?"
+        for mode in hits:
+            ranked = hybrid_candidates(question, rows, provider, mode)
+            hits[mode] += identity in [row["id"] for row in ranked[:4]]
+    assert hits["hybrid"] >= 16
+    assert hits["hybrid"] >= hits["dense"] + 4
 
 def test_live_indictrans2_smoke_test():
     """
@@ -84,7 +113,7 @@ def test_live_whisper_audio_smoke_test():
             "Live Whisper transcription requires ffmpeg to process audio files."
         )
     try:
-        import whisper
+        __import__("whisper")
     except ImportError:
         pytest.skip(
             "openai-whisper package is not installed. "

@@ -1,5 +1,7 @@
 from typing import Optional
 from pydantic import BaseModel, Field
+from typing import Literal
+from app.models.ai import ProcessingInfo
 
 # ==========================================
 # Shared Health & Upload Schemas
@@ -7,10 +9,11 @@ from pydantic import BaseModel, Field
 
 class HealthResponse(BaseModel):
     status: str = "ok"
-    version: str = "1.0.0"
+    version: str = "2.0.0"
     modules: list[str] = ["change", "rag", "shield", "translate", "meeting"]
     providers: dict[str, str]
     capabilities: dict[str, bool] = {}
+    readiness: dict[str, str] = Field(default_factory=dict)
 
 class UploadedFileResponse(BaseModel):
     id: str
@@ -44,6 +47,9 @@ class CollectionResponse(BaseModel):
 
 class QuestionRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
+    processingMode: Literal["standard", "enhanced"] = "standard"
+    conversationId: str | None = Field(default=None, max_length=64)
+    retrievalMode: Literal["hybrid", "dense"] = "hybrid"
 
 class Citation(BaseModel):
     fileId: str
@@ -51,12 +57,16 @@ class Citation(BaseModel):
     page: Optional[int] = None
     section: Optional[str] = None
     excerpt: str
+    evidenceId: str | None = None
 
 class QuestionResponse(BaseModel):
     answer: str
     citations: list[Citation] = []
     evidenceFound: bool = True
     providerUsed: Optional[str] = None
+    processing: ProcessingInfo = Field(default_factory=ProcessingInfo)
+    conversationId: str | None = None
+    uncertainties: list[str] = Field(default_factory=list)
 
 
 # ==========================================
@@ -121,22 +131,26 @@ class CreateMeetingJobRequest(BaseModel):
     audioFileIds: list[str] = []
     meetingTitle: Optional[str] = None
     rawTranscriptText: Optional[str] = None
+    processingMode: Literal["standard", "enhanced"] = "standard"
 
 class DiscussionTopic(BaseModel):
     topic: str
     points: list[str] = []
     timestamp: Optional[str] = None
+    sourceEvidence: list[dict[str, str]] = Field(default_factory=list)
 
 class MeetingDecision(BaseModel):
     decision: str
     status: str = "agreed" # "agreed" | "pending"
     evidence: Optional[str] = None
+    sourceEvidence: list[dict[str, str]] = Field(default_factory=list)
 
 class ActionItem(BaseModel):
     task: str
     owner: Optional[str] = None
     dueDate: Optional[str] = None
     uncertain: bool = False
+    sourceEvidence: list[dict[str, str]] = Field(default_factory=list)
 
 class MeetingDraft(BaseModel):
     title: str = "Meeting Record · Draft"
@@ -145,6 +159,7 @@ class MeetingDraft(BaseModel):
     decisions: list[MeetingDecision] = []
     actionItems: list[ActionItem] = []
     uncertainties: list[str] = []
+    summaryEvidence: list[dict[str, str]] = Field(default_factory=list)
 
 class MeetingJobResponse(BaseModel):
     id: str
@@ -160,6 +175,7 @@ class MeetingJobResponse(BaseModel):
     ]
     error: Optional[str] = None
     providerUsed: Optional[str] = None
+    processing: ProcessingInfo = Field(default_factory=ProcessingInfo)
 
 class UpdateMeetingDraftRequest(BaseModel):
     draft: MeetingDraft

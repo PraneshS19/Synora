@@ -81,6 +81,6 @@ class LocalExtractiveLLMProvider(LLMProvider):
 
 
 def get_llm_provider() -> LLMProvider:
-    if settings.LLM_PROVIDER != "local":
-        raise ValueError(f"Unknown LLM_PROVIDER: '{settings.LLM_PROVIDER}'. Supported: 'local'.")
+    if settings.LLM_PROVIDER not in {"local", "extractive", "auto", "ollama", "openai_compatible"}:
+        raise ValueError(f"Unknown LLM_PROVIDER: '{settings.LLM_PROVIDER}'.")
     return LocalExtractiveLLMProvider()

@@ -90,3 +90,7 @@
 .verification-card{margin-top:14px;padding:14px 16px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.03)}
 .verification-card.passed{border-left:3px solid #4ade80}
 .verification-card.warn{border-left:3px solid #fbbf24}
+.ai-controls { border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 20px; }
+.source-evidence { grid-column: 1 / -1; color: var(--sub); font-size: 12px; margin-top: 8px; }
+.ai-status { display: flex; gap: 12px; align-items: center; justify-content: space-between; color: var(--sub); font-size: 12px; }
+@media (max-width: 600px) { .ai-status { align-items: stretch; flex-direction: column; } }

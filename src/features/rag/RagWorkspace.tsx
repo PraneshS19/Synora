@@ -1,12 +1,15 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   uploadFiles,
   createCollection,
   askQuestion,
+  resetConversation,
+  type ProcessingMode,
   type Collection,
   type QuestionResponse,
 } from '../../api'
 import { FileQueue, type LocalFile } from '../../components/FileQueue'
+import { AiControls, ProcessingNotice } from '../../components/AiControls'
 
 export function RagWorkspace() {
   const documentTypes = ['.pdf', '.docx', '.txt']
@@ -18,8 +21,15 @@ export function RagWorkspace() {
   const [isLoading, setIsLoading] = useState(false)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [mode, setMode] = useState<ProcessingMode>('standard')
+  const [conversationId, setConversationId] = useState<string | null>(null)
+  const [history, setHistory] = useState<Array<{ question: string; response: QuestionResponse }>>([])
+  const requestId = useRef(0)
+  const controller = useRef<AbortController | null>(null)
+  useEffect(() => () => { requestId.current++; controller.current?.abort() }, [])
 
   const handleAsk = async (reindex = false) => {
+    if (controller.current) return
     if (!ragFiles.length) {
       setError('Please add at least one document to the collection.')
       return
@@ -31,33 +41,52 @@ export function RagWorkspace() {
 
     setError(null)
     setIsLoading(true)
+    const currentRequest = ++requestId.current
+    const active = new AbortController()
+    controller.current = active
 
     try {
       let currentCollection = reindex ? null : collection
       if (!currentCollection) {
         setStatusMessage('Uploading documents to secure local storage...')
         const uploaded = await uploadFiles(ragFiles.map((f) => f.file), 'rag')
+        if (active.signal.aborted) return
 
         setStatusMessage('Extracting text and indexing vector embeddings...')
         const fileIds = uploaded.map((u) => u.id)
         currentCollection = await createCollection(collectionName || 'Default Collection', fileIds)
+        if (active.signal.aborted) return
         setCollection(currentCollection)
+        setConversationId(null)
+        setHistory([])
       }
 
       setStatusMessage('Retrieving evidence and formulating answer...')
-      const response = await askQuestion(currentCollection.id, question)
+      const response = await askQuestion(currentCollection.id, question, {
+        processingMode: mode, conversationId: reindex ? null : conversationId,
+      }, active.signal)
+      if (currentRequest !== requestId.current) return
       setResult(response)
+      setConversationId(response.conversationId || null)
+      setHistory((previous) => [...(reindex ? [] : previous), { question, response }].slice(-6))
       setStatusMessage(null)
-    } catch (err: any) {
-      setError(err.message || 'An unexpected error occurred during RAG processing.')
+    } catch (err: unknown) {
+      if (active.signal.aborted || currentRequest !== requestId.current) return
+      setError(err instanceof Error ? err.message : 'An unexpected error occurred during RAG processing.')
       setStatusMessage(null)
     } finally {
-      setIsLoading(false)
+      if (currentRequest === requestId.current) {
+        controller.current = null
+        setIsLoading(false)
+      }
     }
   }
 
   return (
     <div className="workspace-flow">
+      <AiControls mode={mode} onChange={(value) => {
+        setMode(value); setConversationId(null); setHistory([]); setResult(null)
+      }} busy={isLoading} />
       <label className="field">
         Collection name
         <input
@@ -67,6 +96,8 @@ export function RagWorkspace() {
             setCollectionName(e.target.value)
             setCollection(null)
             setResult(null)
+            setConversationId(null)
+            setHistory([])
           }}
           placeholder="e.g. Admissions policies"
         />
@@ -80,6 +111,8 @@ export function RagWorkspace() {
           setRagFiles(files)
           setCollection(null)
           setResult(null)
+          setConversationId(null)
+          setHistory([])
         }}
         hint="PDF, DOCX, or TXT · up to 20 MB each"
       />
@@ -117,8 +150,8 @@ export function RagWorkspace() {
         </div>
       )}
       {statusMessage && (
-        <div className="status-indicator">
-          <div className="spinner" />
+        <div className="status-indicator" role="status">
+          {isLoading && <div className="spinner" />}
           <span>{statusMessage}</span>
         </div>
       )}
@@ -129,6 +162,29 @@ export function RagWorkspace() {
       >
         {isLoading ? 'Processing…' : 'Ask collection'}
       </button>
+      {isLoading && <button type="button" className="button secondary" onClick={() => {
+        controller.current?.abort(); controller.current = null; requestId.current++
+        setIsLoading(false); setStatusMessage('Request cancelled.'); setError(null)
+      }}>Cancel request</button>}
+      {conversationId && collection && <button type="button" className="button secondary" disabled={isLoading}
+        onClick={() => {
+            const currentRequest = ++requestId.current
+            setIsLoading(true)
+          void resetConversation(collection.id, conversationId).then(() => {
+              if (currentRequest !== requestId.current) return
+            setConversationId(null); setHistory([]); setResult(null)
+            }).catch((cause: unknown) => {
+              if (currentRequest === requestId.current) setError(cause instanceof Error ? cause.message : 'Conversation reset failed.')
+            }).finally(() => {
+              if (currentRequest === requestId.current) setIsLoading(false)
+            })
+        }}>Reset conversation</button>}
+
+      {history.length > 1 && <details><summary>Previous conversation turns ({history.length - 1})</summary>
+        {history.slice(0, -1).map((turn, index) => <section key={index}>
+          <b>{turn.question}</b><p>{turn.response.answer}</p><ProcessingNotice value={turn.response.processing} />
+        </section>)}
+      </details>}
 
       <section className="evidence-panel">
         <b>Grounded answer & evidence</b>
@@ -137,6 +193,8 @@ export function RagWorkspace() {
         )}
         {result && (
           <div>
+            <ProcessingNotice value={result.processing} />
+            {result.uncertainties?.map((value, index) => <p key={index}>{value}</p>)}
             <div className="answer-box">
               {result.answer}
             </div>
@@ -149,7 +207,7 @@ export function RagWorkspace() {
                   {result.citations.map((c, i) => (
                     <li key={i} className="citation-card">
                       <div className="citation-header">
-                        <span style={{ fontWeight: 600 }}>{c.name}</span>
+                        <span style={{ fontWeight: 600 }}>{i + 1}. {c.name}</span>
                         <span className="citation-badge">
                           {c.page ? `Page ${c.page}` : c.section || 'General'}
                         </span>

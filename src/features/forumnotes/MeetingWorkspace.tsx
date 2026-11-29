@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   uploadFiles,
   createMeetingJob,
@@ -9,8 +9,18 @@ import {
   downloadMeetingDocx,
   type MeetingJob,
   type MeetingDraft,
+  type ProcessingMode,
+  type SourceEvidence,
 } from '../../api'
 import { FileQueue, type LocalFile } from '../../components/FileQueue'
+import { AiControls, ProcessingNotice } from '../../components/AiControls'
+
+function TranscriptEvidence({ sources }: { sources?: SourceEvidence[] }) {
+  if (!sources?.length) return null
+  return <details className="source-evidence"><summary>Transcript evidence ({sources.length})</summary>
+    <ul>{sources.map((source, index) => <li key={index}><b>{source.timestamp || source.evidenceId}</b><p>{source.quote}</p></li>)}</ul>
+  </details>
+}
 
 export function MeetingWorkspace() {
   const [audioFiles, setAudioFiles] = useState<LocalFile[]>([])
@@ -26,6 +36,10 @@ export function MeetingWorkspace() {
   const [error, setError] = useState<string | null>(null)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [mode, setMode] = useState<ProcessingMode>('standard')
+  const generation = useRef<AbortController | null>(null)
+  const generationId = useRef(0)
+  useEffect(() => () => { generationId.current++; generation.current?.abort() }, [])
 
   // Saved drafts state & tabs
   const [activeTab, setActiveTab] = useState<'editor' | 'saved'>('editor')
@@ -114,6 +128,7 @@ export function MeetingWorkspace() {
   }
 
   const handleGenerate = async () => {
+    if (generation.current) return
     const hasText = Boolean(transcriptText.trim())
     if (!audioFiles.length && !transcriptFiles.length && !hasText) {
       setError('Please upload an audio recording, upload a transcript file, or enter transcript text.')
@@ -126,6 +141,9 @@ export function MeetingWorkspace() {
     setIsLoading(true)
     setJob(null)
     setDraft(null)
+    const requestId = ++generationId.current
+    const active = new AbortController()
+    generation.current = active
 
     try {
       let audioFileIds: string[] = []
@@ -137,7 +155,9 @@ export function MeetingWorkspace() {
         const res = await createMeetingJob({
           rawTranscriptText: transcriptText.trim(),
           meetingTitle: meetingTitle || undefined,
-        })
+          processingMode: mode,
+        }, active.signal)
+        if (requestId !== generationId.current) return
 
         if (res.status === 'failed') {
           setError(res.error || 'ForumNotes generation failed.')
@@ -163,11 +183,14 @@ export function MeetingWorkspace() {
         }
 
         setStatusMessage('Extracting proceedings, reconciling evidence, and drafting minutes...')
+        if (active.signal.aborted) return
         const res = await createMeetingJob({
           audioFileIds,
           transcriptFileIds,
           meetingTitle: meetingTitle || undefined,
-        })
+          processingMode: mode,
+        }, active.signal)
+        if (requestId !== generationId.current) return
 
         if (res.status === 'failed') {
           setError(res.error || 'ForumNotes generation failed.')
@@ -183,11 +206,12 @@ export function MeetingWorkspace() {
         }
       }
       setStatusMessage(null)
-    } catch (err: any) {
-      setError(err.message || 'An error occurred during ForumNotes generation.')
+    } catch (err: unknown) {
+      if (active.signal.aborted || requestId !== generationId.current) return
+      setError(err instanceof Error ? err.message : 'An error occurred during ForumNotes generation.')
       setStatusMessage(null)
     } finally {
-      setIsLoading(false)
+      if (requestId === generationId.current) { generation.current = null; setIsLoading(false) }
     }
   }
 
@@ -294,6 +318,7 @@ export function MeetingWorkspace() {
 
   return (
     <div className="workspace-flow meeting-flow">
+      <AiControls mode={mode} onChange={setMode} busy={isLoading || isSaving || isTranscribing || isRestoring} />
       {/* Navigation tabs */}
       <div style={{ display: 'flex', gap: '8px', borderBottom: '1px solid var(--border)', paddingBottom: '12px', marginBottom: '16px' }}>
         <button
@@ -513,6 +538,10 @@ export function MeetingWorkspace() {
             >
               {isLoading ? 'Generating draft minutes…' : 'Generate draft minutes'}
             </button>
+            {isLoading && <button type="button" className="button secondary" onClick={() => {
+              generation.current?.abort(); generation.current = null; generationId.current++
+              setIsLoading(false); setStatusMessage(null); setError(null)
+            }}>Cancel analysis</button>}
           </div>
 
           <div className="draft-card" style={{ marginTop: '20px' }}>
@@ -557,6 +586,7 @@ export function MeetingWorkspace() {
             )}
             {draft && (
               <div className="draft-container">
+                <ProcessingNotice value={job?.processing} />
                 <div className="status-banner warning">
                   {job?.limitations?.[0] || 'Generated draft requires human review. Action owners and deadlines are included only when explicitly stated in source.'}
                 </div>
@@ -577,6 +607,7 @@ export function MeetingWorkspace() {
                     value={draft.summary}
                     onChange={(e) => setDraft({ ...draft, summary: e.target.value })}
                   />
+                  <TranscriptEvidence sources={draft.summaryEvidence} />
                 </div>
 
                 <div className="draft-card">
@@ -620,6 +651,7 @@ export function MeetingWorkspace() {
                             />
                           ))}
                         </div>
+                        <TranscriptEvidence sources={d.sourceEvidence} />
                       </div>
                     ))
                   )}
@@ -658,6 +690,7 @@ export function MeetingWorkspace() {
                           <option value="agreed">agreed</option>
                           <option value="pending">pending</option>
                         </select>
+                        <TranscriptEvidence sources={dec.sourceEvidence} />
                       </div>
                     ))
                   )}
@@ -710,6 +743,7 @@ export function MeetingWorkspace() {
                             }}
                           />
                         </div>
+                        <TranscriptEvidence sources={act.sourceEvidence} />
                       </div>
                     ))
                   )}
